@@ -1,7 +1,7 @@
 // Opt-in live integration check. This file is excluded from the installer.
 const { app, shell } = require('electron')
 const assert = require('node:assert/strict')
-const { mkdtempSync } = require('node:fs')
+const { mkdtempSync, readFileSync } = require('node:fs')
 const path = require('node:path')
 const { setTimeout: wait } = require('node:timers/promises')
 
@@ -11,9 +11,31 @@ const record = async url => opened.push(url)
 shell.openExternal = record
 assert.equal(shell.openExternal, record)
 
+// Block the main process's webhook transport. The market scanner still uses
+// Chromium's own networking in the sandboxed renderer.
+const deliveries = []
+globalThis.fetch = async (url, options) => {
+  deliveries.push({ url, options })
+  return new Response(null, { status: 204 })
+}
+
 async function check(contents) {
   const run = source => contents.executeJavaScript(source)
   assert.equal(contents.getURL().split('#')[0], 'capflare://app/index.html')
+  const testHook = 'https://discord.com/api/webhooks/' + '0'.repeat(18) + '/' + 'x'.repeat(64)
+  assert.equal(await run('window.capflareDiscord.configured()'), false)
+  assert.equal(await run('window.capflareDiscord.save(' + JSON.stringify(testHook) + ')'), true)
+  assert.equal(await run('window.capflareDiscord.configured()'), true)
+  const file = readFileSync(path.join(app.getPath('userData'), 'discord.bin'))
+  assert.equal(file.includes(testHook), false)
+  assert.equal(await run('JSON.stringify(localStorage).includes("discord.com/api/webhooks")'), false)
+  const event = { chain: 'solana', address: 'W'.repeat(44), score: 75, stage: 'Accelerating', symbol: 'DEMO' }
+  assert.equal(await run('window.capflareDiscord.send(' + JSON.stringify([event]) + ')'), true)
+  assert.equal(deliveries.length, 1)
+  assert.equal(deliveries[0].options.redirect, 'error')
+  assert.equal(await run("window.capflareDiscord.save('')"), true)
+  assert.equal(await run('window.capflareDiscord.configured()'), false)
+  console.log('Encrypted Discord settings and simulated delivery passed')
   for (let i = 0; i < 60; i++) {
     if (await run('!!document.querySelector("#status.live")')) break
     await wait(250)

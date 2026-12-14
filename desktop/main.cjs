@@ -1,4 +1,5 @@
-const { app, BrowserWindow, Menu, nativeTheme, net, protocol, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, nativeTheme, net, protocol, session, shell, safeStorage, ipcMain } = require('electron')
+const { createDiscord } = require('./discord.cjs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
@@ -6,7 +7,7 @@ const origin = 'capflare://app'
 const site = path.join(__dirname, app.isPackaged ? 'web' : '../web')
 const externalHosts = new Set([
   'dexscreener.com', 'geckoterminal.com', 'www.geckoterminal.com', 'capflare.justloofy.dev',
-  'www.coingecko.com', 'jup.ag', 'pumpdata.fun'
+  'phantom.com', 'www.coingecko.com', 'jup.ag', 'pumpdata.fun'
 ])
 
 // Standard origin semantics give the bundled modules and localStorage a stable
@@ -60,7 +61,9 @@ function launch() {
   browser.setPermissionCheckHandler((_, permission, source) => allowPermission(permission, source))
   browser.setPermissionRequestHandler((_, permission, done, details) =>
     done(details.isMainFrame && allowPermission(permission, details.requestingUrl)))
-  browser.on('will-download', event => event.preventDefault())
+  browser.on('will-download', (event, item) => {
+    if (!item.getURL().startsWith('blob:capflare://app/') || !item.getFilename().endsWith('.json')) event.preventDefault()
+  })
   browser.webRequest.onHeadersReceived({ urls: ['capflare://app/*'] }, (details, done) => {
     done({ responseHeaders: {
       ...details.responseHeaders,
@@ -78,6 +81,7 @@ function launch() {
     autoHideMenuBar: true,
     backgroundColor: '#0b0d10',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -85,6 +89,21 @@ function launch() {
       backgroundThrottling: false
     }
   })
+  const discord = createDiscord({
+    storage: safeStorage, file: path.join(app.getPath('userData'), 'discord.bin')
+  })
+  for (const action of ['configured', 'save', 'send']) {
+    ipcMain.handle('discord:' + action, async (event, value) => {
+      try {
+        const frame = event.senderFrame
+        if (!frame || event.sender !== window.webContents || frame !== event.sender.mainFrame ||
+            frame.origin !== origin || frame.url.split('#')[0] !== origin + '/index.html') return false
+        return await discord[action](value)
+      } catch {
+        return false
+      }
+    })
+  }
   app.on('second-instance', () => {
     if (window.isMinimized()) window.restore()
     window.focus()

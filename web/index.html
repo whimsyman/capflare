@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Scan micro-cap crypto markets for unusual volume, buying pressure and price momentum. Track signals and watch tokens as the market moves.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag https://coin-images.coingecko.com; connect-src 'self' https://api.dexscreener.com https://api.jup.ag https://api.geckoterminal.com https://pumpdata.fun; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag https://coin-images.coingecko.com; connect-src 'self' https://api.dexscreener.com https://api.jup.ag https://api.geckoterminal.com https://pumpdata.fun https://ktxtutnhtgagjdiuooed.supabase.co/functions/v1/capflare-scan; form-action 'none'; base-uri 'none'; object-src 'none'">
   <meta name="theme-color" content="#0b0d10">
   <title>Capflare · Breakout scanner</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="preload" href="./inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./v2.css">
+  <link rel="stylesheet" href="./wallets.css">
+  <link rel="stylesheet" href="./phantom.css">
+  <link rel="stylesheet" href="./lab.css">
 </head>
 <body>
   <header><div class="wrap header">
@@ -20,6 +24,7 @@
     <nav aria-label="Pages">
       <a href="#scanner" data-nav="scanner"><i data-icon="radar"></i>Scanner</a>
       <a href="#watchlist" data-nav="watchlist"><i data-icon="star"></i>Watchlist<span id="saved-count"></span></a>
+      <a href="#wallets" data-nav="wallets"><i data-icon="wallet"></i>Wallets</a>
       <a href="#signals" data-nav="signals"><i data-icon="history"></i>Signal log</a>
     </nav>
     <div class="tools">
@@ -31,11 +36,12 @@
   <main class="wrap">
     <div class="heading">
       <div class="title"><h1 id="page-title">Breakout scanner</h1><button id="status" class="status" title="Feed details">Scanning</button></div>
-      <div class="scan"><span id="countdown" role="timer">Fetching markets…</span><button id="refresh" class="square btn" aria-label="Refresh markets" title="Refresh now"><i data-icon="refresh"></i></button></div>
+      <div class="scan"><button id="rapid" data-do="feed">10s priority</button><span id="countdown" role="timer">Fetching markets…</span><button id="refresh" class="square btn" aria-label="Refresh markets" title="Refresh now"><i data-icon="refresh"></i></button></div>
     </div>
     <div id="notice" role="status"></div>
     <section id="leaders" aria-label="Market highlights"></section>
     <section id="controls" aria-label="Scanner filters"></section>
+    <section id="phantom-panel" hidden></section>
     <section id="results" aria-label="Market results"></section>
     <noscript>Capflare requires JavaScript to fetch live markets.</noscript>
   </main>

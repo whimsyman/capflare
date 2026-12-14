@@ -61,6 +61,98 @@ test('Jupiter warnings distinguish low ratings and concentrated holdings from mi
   assert.ok(!observed({ jupiter: { topHoldersPercentage: 40 } }).flags.includes('Concentrated holdings'));
 });
 
+test('pre-move watch, acceleration, breakout, extension, danger and quiet are distinct stages', () => {
+  const watch = observed({ change: { m5: 0, h1: 2 } });
+  const accelerating = observed({ change: { m5: 4, h1: 9 } });
+  const extended = observed({ change: { m5: 43, h1: 135 } });
+  const danger = observed({ ...extended, jupiter: { freezeAuthorityDisabled: false } });
+  const quiet = observed({ volume: { m5: 90, h1: 2100 } });
+  assert.equal(watch.stage, 'Watch');
+  assert.equal(accelerating.stage, 'Accelerating');
+  assert.equal(signal.stage, 'Breakout');
+  assert.equal(extended.stage, 'Extended');
+  assert.equal(danger.stage, 'Danger');
+  assert.equal(quiet.stage, 'Quiet');
+  assert.ok(watch.earlyScore > extended.earlyScore);
+  assert.ok(watch.eligible && !danger.eligible && !quiet.eligible);
+  for (const t of [watch, accelerating, signal, extended, danger, quiet]) {
+    const sum = rows => rows.reduce((total, [, points]) => total + points, 0);
+    assert.equal(t.earlyScore, sum(t.earlyParts) - t.earlyPenalty);
+    assert.equal(t.score, sum(t.parts) - t.penalty);
+    assert.equal(t.riskScore, Math.min(100, sum(t.riskFactors)));
+    assert.ok(t.reasons.length);
+  }
+});
+
+test('changes use comparable observations and distinguish the selected pool from token-wide stats', () => {
+  const base = { ...token, pairAddress: 'pool', source: 'DEX Screener' };
+  const prior = measure({ ...base, price: 0.5, liquidity: 16_000, volume: { m5: 2500, h1: 11000 },
+    jupiter: { holders: 80, traders: 20 } }, now - minute);
+  const current = { ...base, jupiter: { holders: 100, traders: 25, holderChange: 12, liquidityChange: 6 } };
+  const measured = measure(current, now, prior);
+  assert.equal(measured.moveSince, 100);
+  assert.equal(measured.volumeChange, 100);
+  assert.equal(measured.liquidityChange, 25);
+  assert.equal(measured.traderChange, 25);
+  assert.equal(measured.holderChange, 25);
+  assert.equal(measured.windows.holders, minute);
+  for (const update of [{ pairAddress: 'other' }, { source: 'Jupiter' }, { observedAt: now - HOUR },
+    { observedAt: now + minute }, { id: 'base:mint1' }]) {
+    const next = measure(current, now, { ...prior, ...update });
+    assert.equal(next.liquidityChange, 6);
+    assert.equal(next.windows.liquidity, 5 * minute);
+    assert.equal(next.moveSince, null);
+  }
+  assert.equal(measure(current, now, { ...prior, id: 'other' }).holderChange, 12);
+});
+
+test('same Jupiter timestamp and outdated observations never imply new wallet growth', () => {
+  const jupiter = { updatedAt: now - minute, holders: 43, traders: 8, holderChange: 3 };
+  const previous = measure({ ...token, jupiter }, now - minute);
+  const t = measure({ ...token, jupiter }, now, previous);
+  assert.equal(t.traderChange, null);
+  assert.equal(t.holderChange, 3);
+  assert.equal(t.windows.holders, 5 * minute);
+  const stale = measure({ ...token, source: 'Jupiter', jupiter }, now + HOUR);
+  assert.equal(stale.holderChange, null);
+  assert.equal(stale.eligible, false);
+  assert.ok(stale.staleFlow);
+});
+
+test('a breakdown in liquidity, ownership risk or manipulation clues overrides high apparent momentum', () => {
+  const previous = measure({ ...token, liquidity: 40_000 }, now - minute);
+  const declining = measure(token, now, previous);
+  const artificial = observed({ jupiter: { traders: 2, organicScoreLabel: 'low',
+    buyVolume: 4000, sellVolume: 1000, organicVolume: 10 } });
+  const noSellers = observed({ sells: { m5: 0 } });
+  assert.ok(artificial.flags.includes('Possible artificial turnover'));
+  assert.ok(declining.flags.includes('Rapid liquidity decline'));
+  for (const t of [declining, artificial, noSellers, observed({ jupiter: { isSus: true } }),
+    observed({ jupiter: { topHoldersPercentage: 81 } }), observed({ wallet: { devSoldPct: 88 } }),
+    observed({ wallet: { launchBuyout: true } }), observed({ wallet: { bundlePct: 45 } })]) {
+    assert.equal(t.stage, 'Danger');
+    assert.equal(t.eligible, false);
+    assert.ok(t.earlyScore < 40 && t.score < logThreshold);
+  }
+});
+
+test('known organic and wallet participation help distinguish accumulation from a trade count alone', () => {
+  const baseline = observed({ change: { m5: 1, h1: 2 }, wallet: null, jupiter: null });
+  const broad = observed({ change: { m5: 1, h1: 2 },
+    jupiter: { traders: 42, netBuyers: 21, organicBuyers: 6, organicScore: 90, buyVolume: 3500,
+      sellVolume: 1500, organicVolume: 1500, liquidityChange: 8, holderChange: 4 },
+    wallet: { winnerBuys: 4, earlyWinners: 2, winnerSells: 1 } });
+  assert.equal(broad.stage, 'Watch');
+  assert.equal(broad.buyVolumeShare, .7);
+  assert.equal(broad.organicShare, .3);
+  assert.ok(broad.earlyScore > baseline.earlyScore);
+  assert.ok(broad.earlyScore <= 100);
+  assert.equal(baseline.organicShare, null);
+  assert.equal(baseline.activeWallets, null);
+  assert.equal(observed({ liquidity: 4200 }).eligible, false);
+  assert.equal(observed({ buys: { m5: 8 }, sells: { m5: 1 } }).eligible, false);
+});
+
 test('size, liquidity, chain, age and score filters include boundaries and reject unknown caps', () => {
   const accepts = (fields, filters) => matches({ ...signal, ...fields }, { ...defaults, ...filters });
   assert.ok(accepts({ marketCap: defaults.min, liquidity: defaults.liquidity }));

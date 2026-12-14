@@ -111,3 +111,50 @@ test('chart requests leave room for discovery on the same public API', async t =
   })))
   assert.equal(fetch.mock.callCount(), 6)
 })
+
+test('Robinhood 24h uses completed five-minute bars and separate cache keys', async t => {
+  const { fetchHistory } = await api(t)
+  const sats = {
+    chain: 'robinhood', address: '0x50A6AC23aEC3Bee5Fe0260eC262e810b107B415e',
+    pairAddress: '0xff0731eb5a9b86c1727703b967e9cb5787c8bdbd8a5b847dc2f2d47cf7eba905',
+  }
+  const stop = Math.floor(Date.now() / (5 * minute)) * 5 * minute
+  const fetch = t.mock.method(globalThis, 'fetch', async url => ok({
+    meta: { base: { address: sats.address.toLowerCase() } },
+    data: { attributes: { ohlcv_list: new URL(url).searchParams.get('aggregate') === '1'
+      ? [candle((end - 2 * minute) / 1000, 15), candle((end - minute) / 1000, 16)] : [
+      candle(stop / 1000, 20), candle((stop - 5 * minute) / 1000, 18),
+      candle((stop - 10 * minute) / 1000, 17),
+      candle((stop - 23 * 60 * minute) / 1000, 3),
+      candle((stop - 25 * 60 * minute) / 1000, 2),
+    ] } },
+  }))
+  assert.equal((await fetchHistory(sats)).length, 2)
+  const day = await fetchHistory(sats, { hours: 24 })
+  assert.deepEqual(day.map(p => p.price), [3, 17, 18])
+  assert.equal(day.at(-1).time, stop)
+  const url = new URL(fetch.mock.calls[1].arguments[0])
+  assert.equal(url.pathname, '/api/v2/networks/robinhood/pools/' + sats.pairAddress + '/ohlcv/minute')
+  assert.equal(url.searchParams.get('aggregate'), '5')
+  assert.equal(url.searchParams.get('limit'), '288')
+})
+
+test('24h backup joins two twelve-hour windows at a consistent SOL rate', async t => {
+  const { fetchHistory } = await api(t)
+  const ranges = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const params = new URL(url).searchParams
+    const from = Number(params.get('from'))
+    const to = Number(params.get('to'))
+    ranges.push([from, to, params.get('res')])
+    return ok({ ...backup(address, ranges.length === 1 ? 50 : 100), res: '5m',
+      candles: [candle((to - 300) * 1000, 0.002)] })
+  })
+  const day = await fetchHistory({ ...token, pairAddress: null }, { hours: 24 })
+  assert.equal(ranges.length, 2)
+  assert.equal(ranges[0][0], ranges[1][1])
+  assert.equal(ranges[0][1] - ranges[1][0], 24 * 3600)
+  assert.equal(ranges[0][2], '5m')
+  assert.deepEqual(day.map(p => p.price), [0.1, 0.1])
+  assert.equal(day.estimated, true)
+})

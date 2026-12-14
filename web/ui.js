@@ -1,4 +1,6 @@
 const paths = {
+  wallet:'<path d="M20 7H5a2 2 0 0 1-.5-4H18v4M3 5v14a2 2 0 0 0 2 2h15V7M21 12h-5a2 2 0 0 0 0 4h5z"/>',
+  shield:'<path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM12 7v5m0 3v.1"/>',
   search:'<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',
   radar:'<path d="M21.7 10a10 10 0 1 1-7.6-7.8M18 12a6 6 0 1 1-6-6m0 6L21 3"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/>',
   star:'<path d="m12 2.6 3 6.1 6.7 1-4.85 4.7L18 21.1l-6-3.2-6 3.2 1.15-6.7L2.3 9.7l6.7-1Z"/>',

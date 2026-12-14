@@ -1,4 +1,4 @@
-// The same read-only, keyless feed runs in a browser and the desktop app.
+// The same read-only, keyless feed runs in the browser, desktop app and worker.
 const DEX = 'https://api.dexscreener.com';
 const JUP = 'https://api.jup.ag/tokens/v2';
 const GECKO = 'https://api.geckoterminal.com/api/v2/networks';
@@ -6,6 +6,7 @@ const PUMP = 'https://pumpdata.fun';
 const PERIODS = ['m5', 'h1', 'h6', 'h24'];
 const imageHosts = new Set(['cdn.dexscreener.com', 'static.datapi.jup.ag', 'coin-images.coingecko.com']);
 const geckoDiscovery = new Map();
+const launches = new Map();
 
 function number(value) {
   if (typeof value === 'string' && value.trim()) value = Number(value);
@@ -19,6 +20,15 @@ function positive(value) {
 function amount(value) {
   const parsed = number(value);
   return parsed >= 0 ? parsed : null;
+}
+
+function authorityDisabled(disabled, authority) {
+  if (typeof disabled === 'boolean') return disabled;
+  return typeof authority === 'string' && authority.length ? false : null;
+}
+
+function volumeTotal(buy, sell) {
+  return amount(buy) == null || amount(sell) == null ? null : amount(buy) + amount(sell);
 }
 
 function clean(value, length) {
@@ -78,12 +88,29 @@ function quote(asset, pair, source) {
 
 function fromJupiter(asset, token) {
   const stats = { m5: token.stats5m, h1: token.stats1h, h6: token.stats6h, h24: token.stats24h };
+  const recent = stats.m5 || {};
+  const audit = token.audit || {};
+  const updatedAt = positive(Date.parse(token.updatedAt));
+  if (asset.jupiter?.updatedAt && asset.jupiter.updatedAt >= updatedAt) return null;
   // Attach these optional token-level indicators to DEX quotes too. Absence
   // of a Jupiter rating must remain distinct from a low or zero rating.
   asset.jupiter = {
     holders: amount(token.holderCount),
-    topHoldersPercentage: amount(token.audit?.topHoldersPercentage),
-    isSus: token.audit?.isSus === true,
+    updatedAt,
+    topHoldersPercentage: amount(audit.topHoldersPercentage),
+    devBalancePercentage: amount(audit.devBalancePercentage),
+    isSus: audit.isSus === true,
+    mintAuthorityDisabled: authorityDisabled(audit.mintAuthorityDisabled, token.mintAuthority),
+    freezeAuthorityDisabled: authorityDisabled(audit.freezeAuthorityDisabled, token.freezeAuthority),
+    traders: amount(recent.numTraders),
+    netBuyers: amount(recent.numNetBuyers),
+    organicBuyers: amount(recent.numOrganicBuyers),
+    buyVolume: amount(recent.buyVolume),
+    sellVolume: amount(recent.sellVolume),
+    organicVolume: volumeTotal(recent.buyOrganicVolume, recent.sellOrganicVolume),
+    liquidityChange: number(recent.liquidityChange),
+    holderChange: number(recent.holderChange),
+    volumeChange: number(recent.volumeChange),
     organicScore: amount(token.organicScore),
     organicScoreLabel: ['low', 'medium', 'high'].includes(token.organicScoreLabel)
       ? token.organicScoreLabel : null
@@ -94,11 +121,7 @@ function fromJupiter(asset, token) {
     pairCreatedAt: Date.parse(token.firstPool?.createdAt),
     // Jupiter reports token-wide activity. The first pool may no longer be active.
     priceChange: periods(key => stats[key]?.priceChange),
-    volume: periods(key => {
-      const buy = amount(stats[key]?.buyVolume);
-      const sell = amount(stats[key]?.sellVolume);
-      return buy === null || sell === null ? null : buy + sell;
-    }),
+    volume: periods(key => volumeTotal(stats[key]?.buyVolume, stats[key]?.sellVolume)),
     txns: Object.fromEntries(PERIODS.map(key => [key, {
       buys: stats[key]?.numBuys, sells: stats[key]?.numSells
     }]))
@@ -127,15 +150,27 @@ function list(items) {
   return items;
 }
 
-/** Fetch one complete scan. Pass saved { chain, address } entries to keep
- * following their quotes when they leave the public discovery lists. */
-export async function fetchMarkets({ watchlist = [], signal } = {}) {
+/** Accepts { watchlist: [{ chain, address }], signal }. Addresses remain
+ * quotable after leaving the public discovery lists. */
+export function fetchMarkets(options = {}) {
+  return scan(options, true);
+}
+
+/** Re-price only the requested contracts. Never recycles old prices.
+ * DEX Screener may serve a cached snapshot between consecutive polls. */
+export function fetchFastQuotes(options = {}) {
+  return scan(options, false);
+}
+
+async function scan({ watchlist = [], signal }, discoverMarkets) {
   signal?.throwIfAborted();
   const sources = new Set();
   const warnings = new Set();
   const assets = new Map();
   const alternatives = new Map();
   const quotes = new Map();
+  const geckoPools = new Map();
+  const newListings = new Set();
 
   function add(chain, address, icon, boosted) {
     const key = identity(chain, address);
@@ -152,6 +187,7 @@ export async function fetchMarkets({ watchlist = [], signal } = {}) {
       const timeout = AbortSignal.timeout(4200);
       const response = await fetch(url, {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        cache: discoverMarkets ? 'default' : 'no-store',
         credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error'
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -172,41 +208,60 @@ export async function fetchMarkets({ watchlist = [], signal } = {}) {
       sources.add('GeckoTerminal');
       return;
     }
-    const url = GECKO + '/' + chain + '/trending_pools?duration=1h&include=base_token';
+    const isNew = chain === 'new';
+    const url = GECKO + (isNew ? '/new_pools?include=base_token' :
+      '/' + chain + '/trending_pools?duration=1h&include=base_token');
     const time = Date.now();
     await request('GeckoTerminal', url, data => {
       const tokens = new Map(list(data.included).map(item => [item.id, item.attributes]));
       const entries = [];
       for (const pool of list(data.data)) {
         const token = tokens.get(pool?.relationships?.base_token?.data?.id);
-        const asset = add(chain === 'eth' ? 'ethereum' : chain, token?.address, token?.image_url);
+        const network = isNew ? pool?.relationships?.network?.data?.id : chain;
+        const canonical = ({ eth:'ethereum', polygon_pos:'polygon', avax:'avalanche' })[network] || network;
+        const asset = add(canonical, token?.address, token?.image_url);
         if (!asset) continue;
-        entries.push(asset);
-        if (pool.attributes) keepDeepest(alternatives, fromGecko(asset, token, pool));
+        entries.push({ chain: asset.chain, address: asset.address, image: asset.image });
+        if (isNew) newListings.add(asset.id);
+        if (!pool.attributes) continue;
+        const fallback = fromGecko(asset, token, pool);
+        keepDeepest(alternatives, fallback);
+        if (!fallback?.pairAddress) continue;
+        const flow = pool.attributes.transactions?.m5;
+        geckoPools.set(asset.id + ':' + fallback.pairAddress, {
+          traders: amount(flow?.unique_traders), buyers: amount(flow?.buyers), sellers: amount(flow?.sellers)
+        });
       }
       if (entries.length) geckoDiscovery.set(chain, { time, assets: entries });
     });
   }
 
-  const discover = [
+  const discover = !discoverMarkets ? [] : [
     ...['token-profiles/latest', 'token-profiles/recent-updates', 'community-takeovers/latest',
       'token-boosts/latest', 'token-boosts/top'].map(path =>
       request('DEX Screener', DEX + '/' + path + '/v1', data => {
         for (const t of list(data)) add(t?.chainId, t?.tokenAddress, t?.icon, path.startsWith('token-boosts'));
       })
     ),
-    ...['toptrending', 'toptraded'].map(category =>
-      request('Jupiter', JUP + '/' + category + '/5m?limit=100', data => {
+    // Four discovery calls plus one batch lookup per normal minute.
+    ...['toptrending', 'toptraded', 'toporganicscore', 'recent'].map(category =>
+      request('Jupiter', JUP + '/' + category + (category === 'recent' ? '' : '/5m?limit=100'), data => {
         for (const t of list(data)) {
           if (t?.mcap > 10_000_000) continue;
           const asset = add('solana', t?.id, t?.icon);
-          if (asset) keepDeepest(alternatives, fromJupiter(asset, t));
+          if (!asset) continue;
+          if (category === 'recent') newListings.add(asset.id);
+          const candidate = fromJupiter(asset, t);
+          if (candidate) alternatives.set(asset.id, candidate);
         }
       })
     ),
-    ...['eth', 'bsc', 'base'].map(gecko),
+    ...['eth', 'bsc', 'base', 'new'].map(gecko),
     request('pumpdata.fun', PUMP + '/graduations/since.json', data => {
-      for (const t of list(data.graduations)) add('solana', t?.mint);
+      for (const t of list(data.graduations)) {
+        const asset = add('solana', t?.mint);
+        if (asset) newListings.add(asset.id);
+      }
     }),
     request('pumpdata.fun', PUMP + '/trending.json?window=1h', data => {
       for (const t of [...list(data.new), ...list(data.hot)]) add('solana', t?.mint);
@@ -214,9 +269,18 @@ export async function fetchMarkets({ watchlist = [], signal } = {}) {
   ];
 
   await Promise.all(discover);
+  if (discoverMarkets) {
+    // Keep following promising young pools long enough to build a baseline.
+    // This cache holds only identities, never market snapshots.
+    for (const [id, entry] of launches) {
+      if (entry.until <= Date.now()) launches.delete(id);
+      else add(entry.chain, entry.address, entry.image);
+    }
+  }
   // Give newly discovered candidates the first slots in the optional
   // Jupiter audit batch. Every saved address still gets a DEX lookup.
   for (const item of watchlist) add(item?.chain, item?.address, item?.image);
+  if (!discoverMarkets && !assets.size) return { tokens: [], sources: [], warnings: [], fetchedAt: Date.now() };
   const groups = new Map();
   for (const { chain, address } of assets.values()) {
     if (!groups.has(chain)) groups.set(chain, []);
@@ -262,6 +326,14 @@ export async function fetchMarkets({ watchlist = [], signal } = {}) {
     token.image ||= asset.image;
     token.boosted ||= Boolean(asset.boosted);
     if (asset.jupiter) token.jupiter = asset.jupiter;
+    const flow = geckoPools.get(id + ':' + token.pairAddress);
+    if (flow) token.gecko = flow;
+    if (newListings.has(id) && !launches.has(id) && token.marketCap >= 4500 &&
+        token.liquidity >= 1500 && token.volume.m5 >= 100) {
+      const { chain, address, image } = token;
+      launches.set(id, { chain, address, image, until: Date.now() + 30 * 60_000 });
+      if (launches.size > 150) launches.delete(launches.keys().next().value);
+    }
   }
   if (!quotes.size) throw new Error('No fresh market quotes were available. Please retry in a minute.');
   return {

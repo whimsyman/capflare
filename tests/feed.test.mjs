@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchMarkets } from '../web/feed.js';
+import { fetchMarkets, fetchFastQuotes } from '../web/feed.js';
 
 const mint = 'So11111111111111111111111111111111111111112';
 const evm = '0x1234567890ABCDEF1234567890ABCDEF12345678';
@@ -112,7 +112,10 @@ test('external discovery, local watchlist and DEX profiles use the same quote pa
   assert.equal(tokens[0].price, 0.002);
   assert.equal(tokens[0].source, 'DEX Screener');
   assert.deepEqual(tokens[0].jupiter, {
-    holders: 15, topHoldersPercentage: 46.4, isSus: true, organicScore: 0, organicScoreLabel: 'low'
+    holders: 15, topHoldersPercentage: 46.4, isSus: true, organicScore: 0, organicScoreLabel: 'low',
+    updatedAt: null, mintAuthorityDisabled: null, freezeAuthorityDisabled: null, devBalancePercentage: null,
+    traders: null, netBuyers: null, organicBuyers: null, buyVolume: null, sellVolume: null, organicVolume: null,
+    liquidityChange: null, holderChange: null, volumeChange: null
   });
   assert.equal(new URL(tokens[0].image).searchParams.get('width'), '128');
 });
@@ -143,4 +146,62 @@ test('GeckoTerminal fallback uses the matching base token and never replays a ca
   assert.equal(tokens[0].id, 'ethereum:' + evm.toLowerCase());
   await assert.rejects(fetchMarkets(), /No fresh market quotes/);
   assert.equal(hits, 1);
+});
+
+test('new Solana pool includes authority, ownership and organic trading observations', async t => {
+  intercept(t, ({ pathname }) => {
+    if (pathname !== '/tokens/v2/recent') return;
+    return response([{
+      id: mint, usdPrice: 0.004, mcap: 75000, liquidity: 15000, holderCount: 118,
+      firstPool: { createdAt: '2025-01-01T12:00:00Z' }, updatedAt: '2025-01-01T12:01:00Z',
+      audit: { freezeAuthorityDisabled: true, devBalancePercentage: 7.1 }, mintAuthority: mint,
+      stats5m: { numTraders: 51, numNetBuyers: 22, numOrganicBuyers: 8, buyVolume: 580,
+        sellVolume: 416, buyOrganicVolume: 30, sellOrganicVolume: 37, holderChange: 3.1,
+        liquidityChange: -4, volumeChange: 8 }
+    }]);
+  });
+  const result = await fetchMarkets();
+  const j = result.tokens[0].jupiter;
+  assert.equal(j.traders, 51);
+  assert.equal(j.netBuyers, 22);
+  assert.equal(j.organicBuyers, 8);
+  assert.equal(j.organicVolume, 67);
+  assert.equal(j.liquidityChange, -4);
+  assert.equal(j.devBalancePercentage, 7.1);
+  assert.equal(j.freezeAuthorityDisabled, true);
+  assert.equal(j.mintAuthorityDisabled, false);
+  assert.equal(j.updatedAt, Date.UTC(2025, 0, 1, 12, 1));
+});
+
+test('fast quotes skip discovery, validate addresses, and never merge in an old market price', async t => {
+  const calls = [];
+  intercept(t, (url, options) => {
+    calls.push([url.href, options.cache]);
+    return response([pair]);
+  });
+  const entry = { chain: 'solana', address: mint, price: 999 };
+  const { tokens } = await fetchFastQuotes({ watchlist: [entry, entry, { ...entry, address: 'bad/path' }] });
+  assert.equal(tokens.length, 1);
+  assert.equal(tokens[0].price, 0.002);
+  assert.deepEqual((await fetchFastQuotes()).tokens, []);
+  assert.deepEqual(calls, [['https://api.dexscreener.com/tokens/v1/solana/' + mint, 'no-store']]);
+});
+
+test('new multi-chain pools only attach trader counts to the exact matching pool', async t => {
+  const address = '0x1234567890abcdef1234567890abcdef12345670';
+  intercept(t, ({ pathname }) => {
+    if (!pathname.includes('/networks/new_pools')) return;
+    const id = 'base_' + address;
+    return response({
+      data: [{
+        attributes: { base_token_price_usd: '0.0004', reserve_in_usd: '6600', address: pairAddress,
+          transactions: { m5: { buyers: 20, sellers: 5, unique_traders: 24 } } },
+        relationships: { base_token: { data: { id } }, network: { data: { id: 'base' } } }
+      }],
+      included: [{ id, attributes: { address, symbol: 'NEW' } }]
+    });
+  });
+  const result = await fetchMarkets();
+  assert.equal(result.tokens[0].chain, 'base');
+  assert.deepEqual(result.tokens[0].gecko, { traders: 24, buyers: 20, sellers: 5 });
 });

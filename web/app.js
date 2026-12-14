@@ -1,7 +1,13 @@
-import {fetchMarkets} from './feed.js';
-import {measure, matches, groups, defaults, trackSignals, DAY, HOUR, logThreshold} from './signals.js';
+import {matches, groups, defaults, DAY, HOUR} from './signals.js';
+import {createMonitor} from './monitor.js';
+import {fetchWallet} from './wallets.js';
+
+import {renderWallets,inspectWallet} from './wallet-ui.js';
+import {labHTML} from './lab.js';
+import {renderPhantom,phantomTokenLink} from './phantom.js';
+import {priority,labelStage,alertState,eventLog,followSignals,actionable,signalScore,earlyStage} from './outcomes.js';
 import {icon,esc,chainName,network,avatar,fmt,money,price,factor,pct,percent,ageText,short,dateTime,copy,scoreBadge} from './ui.js';
-import {observe,plot} from './plots.js';
+import {plot} from './plots.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -26,12 +32,20 @@ function toast(message) {
 }
 
 let watches = get('watches',[]), log = get('signals',[]);
-let alerts = get('alerts',{enabled:false,threshold:75,onlySaved:false,events:[],unread:0});
+const monitor=createMonitor({get,store});
+let following=get('following',[]);
+let alerts={enabled:false,threshold:55,onlySaved:false,mode:'all',events:[],unread:0,danger:true,...get('alerts',{})};
+let fastLoading=false, nextFast=0, detailMetric='price',detailScore='early';
+let logPage='lab', logOrder='start', logDesc=true;
+const logSorters={start:e=>e.start,score:e=>e.score,entry:e=>e.entryCap,peak:e=>e.peak/e.price,latest:e=>e.current/e.price,final:e=>e.final?e.current/e.price:null};
+
+const closeChart=()=>{detailID='';detailHours=6;detailMetric='price';};
+const stageTag=t=>'<span class="stage '+esc(t.stage||'Quiet')+'">'+esc(labelStage(t.stage))+'</span>';
 let filters = {...defaults,...get('filters',{})};
-let tokens = [], meta = {}, page = 'scanner', group='all', sort='score', desc=true, limit=30;
+let tokens = [], meta = {}, page = 'scanner', group='all', sort='priority', desc=true, limit=30;
 let lastScan = 0, nextScan = 0, loading = false, failure = '', modal='', detailID='', detailHours=6;
 let currentResults = [], lastStart = 0, lastScores = null, notified = new Map();
-const titles = {scanner:'Breakout scanner',watchlist:'Watchlist',signals:'Signal log'};
+const titles = {wallets:'Wallet radar',scanner:'Breakout scanner',watchlist:'Watchlist',signals:'Signal log'};
 
 for (const i of $$('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
 if (isDesktop) $('#desktop').remove();
@@ -47,67 +61,119 @@ function showStatus() {
   $('#countdown').innerHTML = loading ? 'Scanning…' : 'Next scan in <b>'+Math.max(0,Math.ceil((nextScan-Date.now())/1000))+'s</b>';
   $('#refresh').classList.toggle('busy',loading);
   $('#refresh').disabled = loading || Date.now()-lastStart<10_000;
+  const rapid=$('#rapid');
+  if(rapid){
+    rapid.hidden=page!=='scanner'&&page!=='watchlist';
+    rapid.textContent=monitor.fastFailed?'Retrying fast scan':'10s priority';
+    rapid.title=monitor.lastFast?'Checked '+monitor.fastCount+' priority quotes at '+new Date(monitor.lastFast).toLocaleTimeString()+'. Providers may cache prices.':'Priority tokens are requested every 10 seconds.';
+    rapid.classList.toggle('delayed',monitor.fastFailed);
+  }
   $('#alerts').classList.toggle('unread',alerts.unread>0);
 }
 function processAlerts() {
-  const hit = t=>t.score >= alerts.threshold && t.change.m5>0 && (alerts.onlySaved?saved(t):matches(t,filters));
-  const eligible = tokens.filter(hit);
-  const fresh = eligible.filter(t=>!lastScores?.has(t.id) && Date.now()-(notified.get(t.id)||0)>HOUR);
-  if (lastScores && alerts.enabled && fresh.length) {
-    const events = fresh.map(t=>({id:t.id,symbol:t.symbol,time:lastScan,score:t.score,cap:t.marketCap}));
-    for(const t of fresh) notified.set(t.id,lastScan);
-    alerts.events = [...events,...alerts.events].slice(0,50);
-    alerts.unread += events.length;
-    store('alerts',alerts);
-    const text = fresh.map(t=>t.symbol+' ('+t.score+')').slice(0,3).join(', ')+(fresh.length>3?' + more':'');
-    toast('Momentum alert · '+text);
-    if ('Notification' in window && Notification.permission==='granted') {
-      try {
-        const n = new Notification('Capflare · Momentum alert',{body:text, icon:'./icon.svg'});
-        n.onclick = ()=>{window.focus(); details(fresh[0].id); n.close();};
-      } catch { /* Some mobile browsers only support in-app alerts. */ }
-    }
+  const now=Date.now();
+  const {fresh,active}=alertState(tokens,alerts,filters,saved,lastScores,notified,now);
+  lastScores=active;
+  if(!fresh.length) return;
+  const events=fresh.map(t=>eventLog(t,now));
+  alerts.events=[...events,...alerts.events].slice(0,50);
+  alerts.unread+=events.length;
+  store('alerts',alerts);
+  const text=fresh.slice(0,3).map(t=>t.symbol+' · '+labelStage(t.stage)).join(', ')+(fresh.length>3?' + more':'');
+  toast(text);
+  if('Notification' in window && Notification.permission==='granted') {
+    try {
+      const n=new Notification('Capflare · Market alert',{body:text,icon:'./icon.svg'});
+      n.onclick=()=>{window.focus();details(fresh[0].id);n.close();};
+    } catch {}
   }
-  lastScores = new Set(eligible.map(t=>t.id));
+  if(alerts.discord && window.capflareDiscord) {
+    window.capflareDiscord.send(events).then(ok=>{if(!ok)toast('Discord delivery unavailable or rate limited.');})
+      .catch(()=>toast('Discord delivery failed.'));
+  }
+}
+function record(rows= tokens){
+  const at=Date.now();
+  log=followSignals(log,rows,at);
+  store('signals',log);
+  processAlerts();
+}
+function redraw(rapid=false) {
+  if(!rapid || page==='scanner'||page==='watchlist') render(rapid);
+  if(modal==='details') details(detailID,true);
+  if(modal==='feed') feedInfo();
+  showStatus();
+}
+function enrichmentDone(time) {
+  if(lastScan!==time || failure || loading)return;
+  tokens=monitor.rescore(tokens);
+  record();
+  redraw();
 }
 async function scan() {
-  if (loading || Date.now()-lastStart<10_000) return;
-  lastStart = Date.now();
-  loading = true;
+  if(loading || Date.now()-lastStart<10_000)return;
+  lastStart=Date.now();
+  loading=true;
   showStatus();
   if(!tokens.length) render();
   try {
-    const active = log.filter(e=>!e.final && Date.now()-e.start<=DAY+300_000);
-    const keep = byId(detailID);
-    const data = await fetchMarkets({watchlist:[...watches,...active,...(keep?[keep]:[])]});
-    tokens = data.tokens.map(t=>measure(t,data.fetchedAt)).sort((a,b)=>b.score-a.score || b.volume.m5-a.volume.m5);
-    lastScan = data.fetchedAt;
-    meta = {sources:data.sources,warnings:data.warnings};
-    failure = '';
-    observe(tokens,lastScan);
-    log = trackSignals(log,tokens,lastScan).log;
-    store('signals',log);
-    processAlerts();
-  } catch(err) {
-    failure = 'Couldn’t refresh live quotes. '+(tokens.length?'Showing the last scan from '+dateTime(lastScan)+'. ':'')+'Retrying automatically.';
+    const data=await monitor.scan(watches,log,byId(detailID),following,enrichmentDone);
+    tokens=data.tokens;
+    lastScan=data.fetchedAt;
+    meta={sources:data.sources,warnings:data.warnings};
+    failure='';
+    record();
+  }catch(err){
+    failure='Couldn’t refresh live quotes. '+(tokens.length?'Showing the last scan from '+dateTime(lastScan)+'. ':'')+'Retrying automatically.';
     console.warn('Market refresh failed',err);
-  } finally {
-    loading = false;
-    nextScan = lastStart+60_000;
-    showStatus();
-    render();
-    if (modal==='details') details(detailID,true);
-    if (modal==='feed') feedInfo();
+  }finally{
+    loading=false;
+    nextScan=lastStart+60_000;
+    nextFast=Math.max(Date.now()+2000,lastStart+10_000);
+    redraw();
   }
 }
-
+async function fastScan(){
+  const version=lastStart;
+  nextFast=Date.now()+10_000;
+  fastLoading=true;
+  try{
+    const result=await monitor.fast(tokens,watches,byId(detailID),filters);
+    if(lastStart!==version || loading || !monitor.lastFast)return;
+    tokens=result;
+    record(tokens.filter(t=>t.observedAt===monitor.lastFast));
+    redraw(true);
+  }catch{monitor.fastFailed=true;}
+  finally{fastLoading=false;}
+}
+function toggleFollow(address){
+  if(following.includes(address))following=following.filter(a=>a!==address);
+  else{
+    if(following.length>=50) return toast('Remove a wallet before adding another.');
+    following.push(address);
+  }
+  store('following',following);
+  render();
+  refreshWallets();
+}
+async function refreshWallets(){
+  if(monitor.walletBusy)return;
+  await monitor.pullWallets(tokens,following);
+  if(!failure)tokens=monitor.rescore(tokens);
+  render();
+}
+function walletPage(){
+  renderWallets({report:monitor.wallets,following,toggle:toggleFollow,tokens,
+    openToken:id=>details(id),toast,refresh:refreshWallets,lookup:fetchWallet});
+  renderPhantom($('#phantom-panel'),{following,follow:toggleFollow,inspect:inspectWallet,isDesktop});
+}
 function navigate() {
-  page = Object.hasOwn(titles,location.hash.slice(1))?location.hash.slice(1):'scanner';
+  page = location.hash==='#phantom'?'wallets':Object.hasOwn(titles,location.hash.slice(1))?location.hash.slice(1):'scanner';
   $('#page-title').textContent = titles[page];
   document.title = 'Capflare · '+titles[page];
   for(const link of $$('nav a')) link.dataset.nav===page?link.setAttribute('aria-current','page'):link.removeAttribute('aria-current');
   if(dialog.open) dialog.close();
-  limit=30; sort='score'; desc=true; group='all';
+  limit=30; sort='priority'; desc=true; group='all';showStatus();
   render();
 }
 function star(t) {
@@ -135,16 +201,19 @@ function watch(id) {
 }
 
 function highlights(items) {
-  const top = items[0];
-  const gain = items.filter(t=>t.change.h1>0 && t.volume.h1>=1_000)
-    .sort((a,b)=>b.change.h1-a.change.h1)[0];
-  const surges = items.filter(t=>t.acceleration>1 && t.volume.m5>=500 && t.change.m5>0)
+  const suitable=items.filter(t=>t.stage!=='Danger'&&t.stage!=='Extended');
+  const early=suitable.filter(t=>t.eligible && t.change.m5<10 && t.change.m5>=-3)
+    .sort((a,b)=>b.earlyScore-a.earlyScore)[0];
+  const top=early || suitable.filter(t=>t.eligible).sort((a,b)=>b.earlyScore-a.earlyScore)[0];
+  const surges=suitable.filter(t=>t.id!==top?.id && t.acceleration>1 && t.volume.m5>=500)
     .sort((a,b)=>b.acceleration-a.acceleration);
-  const burst = surges.find(t=>t.id!==top?.id && t.id!==gain?.id) || surges[0];
-  const cards = [
-    ['bolt','Top signal',top,top?.score,'/ 100'],
+  const burst=surges[0];
+  const momentum=suitable.filter(t=>t.id!==top?.id && t.id!==burst?.id && t.change.h1>0 && t.volume.h1>=1_000)
+    .sort((a,b)=>b.change.h1-a.change.h1)[0];
+  const cards=[
+    ['bolt','Early score',top,top?.earlyScore,'/ 100'],
     ['volume','Volume surge',burst,factor(burst?.acceleration),'vs. avg'],
-    ['trend','Top gainer',gain,pct(gain?.change.h1),'1h']
+    ['trend','Rising now',momentum,pct(momentum?.change.h1),'1h']
   ];
   const container = $('#leaders');
   container.innerHTML = cards.map(([symbol,label,t,value,unit])=>{
@@ -161,12 +230,12 @@ function highlights(items) {
 }
 
 const options = [
-  ['all','grid','All tokens'], ['early','bolt','Early movers'], ['volume','volume','Volume surges'], ['fresh','clock','New pairs']
+  ['all','grid','All tokens'], ['setup','pulse','Building up'], ['early','bolt','Under $100K'], ['volume','volume','Volume'], ['fresh','clock','New pairs']
 ];
 const chainOptions = ()=>[...new Set(['solana','ethereum','base','bsc',...tokens.map(t=>t.chain), filters.chain])].filter(x=>x!=='all');
 function controls(count) {
   const chains = chainOptions();
-  const changed = Object.keys(defaults).filter(key=>key!=='chain' && defaults[key]!==filters[key]).length;
+  const changed = Object.keys(defaults).filter(key=>key!=='chain' && defaults[key]!==filters[key]).length+Number(!!filters.stage)+Number(!!filters.safer)+Number(!!filters.earlyMin);
   $('#controls').innerHTML = `<div class="tabs">${options.map(([key,symbol,label])=>
     `<button class="tab" data-group="${key}" aria-pressed="${group===key}">${icon(symbol,16)}${label}${key==='all'?`<span class="counter">${count}</span>`:''}</button>`).join('')}</div>
     <div class="filters">
@@ -185,13 +254,13 @@ function applyFilters() {
 
 const columns = [
   ['token','Token',t=>t.symbol.toLowerCase()],
-  ['score','Score',t=>t.score],['age','Age',t=>t.age],['market','Market cap',t=>t.marketCap],
-  ['m5','5m',t=>t.change.m5],['h1','1h',t=>t.change.h1],['h24','24h',t=>t.change.h24],
+  ['priority','Stage',priority],['earlyScore','Early',t=>t.earlyScore],['score','Momentum',t=>t.score],['market','Market cap',t=>t.marketCap],
+  ['m5','5m',t=>t.change.m5],['h1','1h',t=>t.change.h1],
   ['volume','Volume 1h',t=>t.volume.h1],['liquidity','Liquidity',t=>t.liquidity],
   ['buys','Buys 5m',t=>t.buyShare]
 ];
 function sorted(items) {
-  const field = columns.find(c=>c[0]===sort)[2];
+  const field = columns.find(c=>c[0]===sort)?.[2] || (t=>t.age);
   return [...items].sort((a,b)=>{
     const v=field(a), w=field(b);
     if(v==null || w==null) return (v==null)-(w==null);
@@ -202,10 +271,11 @@ function marketRow(t) {
   const ratio = t.buyShare===null?'—':Math.round(t.buyShare*100)+'%';
   return `<tr tabindex="0" data-open="${esc(t.id)}">
     <td class="token"><div>${star(t)}${identity(t)}${t.jupiter?.isSus || (t.trades>=10 && !t.sells.m5) ? '<span class="warn" title="'+esc(t.flags.join(' · '))+'">'+icon('warning',14)+'</span>':''}</div></td>
-    <td class="scorecol">${scoreBadge(t.score)}</td>
-    <td class="age muted">${esc(ageText(t.age))}</td>
+    <td class="priority" title="${esc(t.reasons.join(' · '))}">${stageTag(t)}</td>
+    <td class="earlyScore" title="Early activity score">${scoreBadge(t.earlyScore)}</td>
+    <td class="scorecol">${t.score}</td>
     <td class="market">${money(t.marketCap)}</td>
-    <td class="m5">${percent(t.change.m5)}</td><td class="h1">${percent(t.change.h1)}</td><td class="h24">${percent(t.change.h24)}</td>
+    <td class="m5">${percent(t.change.m5)}</td><td class="h1">${percent(t.change.h1)}</td>
     <td class="volume">${money(t.volume.h1)}</td><td class="liquidity">${money(t.liquidity)}</td>
     <td class="buys" title="${t.buys.m5??'—'} buys · ${t.sells.m5??'—'} sells"><div class="buysplit">${ratio}
     ${t.buyShare===null?'':`<span><span style="width:${ratio}"></span></span>`}</div></td>
@@ -227,41 +297,76 @@ function renderTable() {
   }
   result.innerHTML = `<div class="tablebox"><table><thead><tr>${columns.map(([key,label])=>
     `<th class="${key==='score'?'scorecol':key}" aria-sort="${sort===key?desc?'descending':'ascending':'none'}">
-    <button data-sort="${key}">${label}${sort===key?icon('down',14):icon('sort',13)}</button>${key==='score'?'<button class="hint" data-do="method" title="How scoring works" aria-label="How scoring works">'+icon('info',13)+'</button>':''}</th>`).join('')}<th class="open"></th></tr></thead>
+    <button data-sort="${key}">${label}${sort===key?icon('down',14):icon('sort',13)}</button>${key==='earlyScore'?'<button class="hint" data-do="method" title="How scoring works" aria-label="How scoring works">'+icon('info',13)+'</button>':''}</th>`).join('')}<th class="open"></th></tr></thead>
     <tbody>${items.slice(0,limit).map(marketRow).join('')}</tbody></table>
     </div>${more(items.length)}`;
 }
-function renderLog() {
-  $('#controls').innerHTML = '<p>First qualifying scores of '+logThreshold+'+ and price changes observed on this device over the next 24 hours. <button data-do="method">How it works</button></p>';
-  $('#results').innerHTML = !log.length ? empty('history','Waiting for signals','Qualifying signals will appear here after a live scan. Keep Capflare open to measure what happens next.') :
-    `<div class="tablebox ledger"><table><thead><tr><th>Token</th><th>Detected</th><th>Score</th><th>Entry cap</th><th>Last cap</th><th>Peak cap</th><th>Peak gain</th><th>Last return</th><th>24h return</th></tr></thead>
-      <tbody>${log.slice(0,limit).map(e=>{
-        const gain = (e.current/e.price-1)*100;
-        const live = byId(e.id);
-        return `<tr ${live?'data-open="'+esc(e.id)+'" tabindex="0"':''}>
-          <td>${identity(e,true)}</td><td>${dateTime(e.start)}</td><td>${e.score}</td><td>${money(e.entryCap)}</td><td>${money(e.cap)}</td>
-          <td>${money(e.peakCap)}${e.millionAt?'<small class="reached">$1M in '+esc(ageText(e.millionAt-e.start))+'</small>':''}</td>
-          <td>${percent((e.peak/e.price-1)*100)}</td><td>${percent(gain)}<small>${esc(ageText(Date.now()-e.last))} ago</small></td>
-          <td>${e.final?percent(gain):Date.now()-e.start>DAY+300_000?'Missed':'Pending'}</td></tr>`;
-      }).join('')}</tbody></table></div>${more(log.length)}`;
+function renderLog(){
+  const report=monitor.report;
+  $('#controls').innerHTML='<div class="tabs results-tabs">'+[['lab','Performance'],['cloud','Cloud log'],['device','On this device']].map(([k,v])=>`<button data-log="${k}" aria-pressed="${logPage===k}" class="tab">${v}</button>`).join('')+'</div>';
+  if(logPage==='lab'){
+    $('#results').innerHTML=labHTML(report,log,null);return;
+  }
+  const cloud=logPage==='cloud';
+  const entries=[...(cloud?report?.signals||[]:log)];
+  const by=logSorters[logOrder];
+  entries.sort((a,b)=>by(a)==null?by(b)==null?0:1:by(b)==null?-1:(logDesc?-1:1)*(by(a)-by(b)));
+  const message=cloud?(report?'Last cloud scan '+dateTime(report.asOf)+'. Up to 80 recent public signals.':'Waiting for the public collector.'):'Entries recorded while this device is scanning.';
+  const intro=`<div class="ledger-title"><p>${message} Changes use observed prices before trading costs.</p><button class="btn" data-do="export">${icon('download',15)} Save JSON</button></div>`;
+  if(!entries.length){
+    $('#results').innerHTML=intro+empty('history','Waiting for signals','Eligible accumulation, acceleration and breakout events are recorded from the first observation.');return;
+  }
+  const heading=(label,key)=>key?`<th><button data-order="${key}">${label}${icon(key===logOrder?'down':'sort',13)}</button></th>`:'<th>'+label+'</th>';
+  $('#results').innerHTML=intro+`<div class="tablebox ledger"><table><thead><tr>
+  ${[['Token'],['Detected','start'],['First stage'],['Entry cap','entry'],['Peak cap'],['15m'],['1h'],['Peak','peak'],['Latest','latest'],['24h','final']].map(([label,key])=>heading(label,key)).join('')}
+  </tr></thead><tbody>${entries.slice(0,limit).map(e=>{
+    const gain=p=>p==null?'—':percent((p/e.price-1)*100);
+    const token=byId(e.id);
+    return `<tr data-event="${esc(e.id)}" data-start="${e.start}" tabindex="0">
+    <td>${identity(token||e,true)}</td><td>${dateTime(e.start)}</td><td>${stageTag(e)}</td><td>${money(e.entryCap)}</td>
+    <td>${money(e.peakCap)}${e.millionAt?'<small class="reached">$1M in '+esc(ageText(e.millionAt-e.start))+'</small>':''}</td>
+    <td>${gain(e.checkpoints?.[15])}</td><td>${gain(e.checkpoints?.[60])}</td>
+    <td>${gain(e.peak)}</td><td>${gain(e.current)}<small>${esc(ageText(Math.max(0,Date.now()-e.last)))} ago</small></td>
+    <td>${e.final?gain(e.current):Date.now()-e.start>DAY+300_000?'Missed':'Pending'}</td></tr>`;
+  }).join('')}</tbody></table></div>${more(entries.length)}`;
 }
-function render() {
+function exportLog(){
+  const data=logPage==='cloud'?monitor.report?.signals||[]:log;
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='capflare-'+logPage+'-'+new Date().toISOString().slice(0,10)+'.json';
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10_000);
+}
+function eventRecord(d){
+  if(byId(d.event))return details(d.event);
+  const source=logPage==='cloud'?monitor.report.signals:log;
+  const e=source.find(e=>e.id===d.event&&e.start===+d.start);
+  if(!e)return;
+  show('history-entry',esc(e.symbol),`<p>${esc(chainName(e.chain))} · ${short(e.address)} ${copy(e)}</p>
+    ${stageTag(e)}<p>Recorded ${dateTime(e.start)} at ${price(e.price)}. Last observed ${dateTime(e.last)} at ${price(e.current)}.</p>
+    <p>Observed high ${price(e.peak)} · low ${price(e.low)}. No current quote is available.</p>${phantomTokenLink(e)}`);
+}
+function render(rapid=false) {
+  $('#phantom-panel').hidden=page!=='wallets';
+  if(page!=='wallets') $('#phantom-panel').replaceChildren();
   $('#saved-count').textContent = watches.length || '';
   const results=$('#results'), leaders=$('#leaders');
   $('#notice').innerHTML = failure ? '<div class="notice">'+icon('warning',16)+esc(failure)+'</div>' : '';
-  $('#controls').innerHTML='';
+  if(!rapid)$('#controls').innerHTML='';
   leaders.innerHTML='';
   if(page==='signals') return renderLog();
+  if(page==='wallets') return walletPage();
   if(!tokens.length && loading) {
     if(page==='scanner') leaders.innerHTML='<div class="leader shimmer"></div>'.repeat(3);
     results.innerHTML='<div class="shimmer waiting" aria-label="Loading quotes"></div>';
     return;
   }
   if(page==='scanner') {
-    const matching = tokens.filter(t=>matches(t,filters));
-    if(matching.length) highlights(matching);
-    controls(matching.length);
-    currentResults = matching.filter(groups[group]);
+    const matching=tokens.filter(t=>matches(t,filters));
+    currentResults=matching.filter(group==='setup'?t=>earlyStage(t):group==='early'?t=>t.marketCap<=100_000:groups[group]);
+    if(currentResults.length) highlights(currentResults);
+    if(!rapid || !$('#network'))controls(matching.length);
+    else if($('.tab .counter')) $('.tab .counter').textContent=matching.length;
   } else {
     currentResults=tokens.filter(t=>saved(t.id));
   }
@@ -283,37 +388,78 @@ function show(kind, title, html, maintain=false) {
   dialog.scrollTop = old;
 }
 
-function details(id, maintain=false) {
+const intervals=[[1/12,'m5','5m'],[1,'h1','1h'],[6,'h6','6h'],[24,'h24','24h']];
+function panelGrid(entries){
+  return '<div class="pairgrid">'+entries.map(([label,n])=>'<div><small>'+label+'</small><strong>'+n+'</strong></div>').join('')+'</div>';
+}
+function elapsed(ms){
+  return ms==null?'':ms<60_000?' · '+Math.round(ms/1000)+'s':' · '+fmt(ms/60_000)+'m';
+}
+function details(id,maintain=false) {
   const t=byId(id);
-  if(!t) {
-    if (maintain) show('missing','Quote unavailable','<p>This token is missing from the latest scan. Check its watchlist entry or retry on the next refresh.</p>');
+  if(!t){
+    if(maintain)show('missing','Quote unavailable','<p>The token is missing from the latest scan. Check the watchlist or retry after the next refresh.</p>');
     else toast('Quote unavailable for this token.');
     return;
   }
-  if(id!==detailID) detailHours=6;
+  const fit=maintain && $('#dialog .large')?.dataset.fit==='yes' && $('#dialog .large')?.dataset.range===String(detailHours) && $('#dialog .large')?.dataset.metric===detailMetric;
+  if(id!==detailID){
+    detailHours=1;detailMetric='price';detailScore=t.stage==='Breakout'?'momentum':'early';
+  }
   detailID=id;
-  const pairs = [
+  const [,key,period]=intervals.find(([h])=>h===detailHours);
+  const cap=detailMetric==='cap';
+  const w=t.wallet, j=t.jupiter;
+  const pairs=[
     ['Market cap',money(t.marketCap)],['Liquidity',money(t.liquidity)],['Pool age',esc(ageText(t.age))],
-    ['Volume 5m',money(t.volume.m5)],['vs. 5m average',factor(t.acceleration)],
-    ['Buys / sells 5m',(t.buys.m5??'—')+' / '+(t.sells.m5??'—')]
+    ['Volume · '+period,money(t.volume[key])],['Buys · '+period,t.buys[key]==null?'—':fmt(t.buys[key],0)],
+    ['Sells · '+period,t.sells[key]==null?'—':fmt(t.sells[key],0)]
   ];
-  if(t.jupiter?.holders!=null) pairs.push(['Holders',fmt(t.jupiter.holders,0)],['Top holders', t.jupiter.topHoldersPercentage==null?'—':fmt(t.jupiter.topHoldersPercentage)+'%'],['Organic score', t.jupiter.organicScore==null?'—':fmt(t.jupiter.organicScore,0)+'/100']);
-  const chart = `<div class="large" data-plot="${esc(id)}"></div>`;
+  const flow=[['5m pace',factor(t.acceleration)],['Active traders · 5m',t.traders==null?'—':fmt(t.traders,0)],
+    ['Buy share · 5m',t.buyShare==null?'—':fmt(t.buyShare*100)+'%'],
+    ['Liquidity'+elapsed(t.windows.liquidity),percent(t.liquidityChange)],
+    ['Holders'+elapsed(t.windows.holders),percent(t.holderChange)],
+    ['Trader count'+elapsed(t.windows.traders),percent(t.traderChange)]];
+  if(j?.holders!=null)flow.push(['Holders',fmt(j.holders,0)],['Top holders',j.topHoldersPercentage==null?'—':fmt(j.topHoldersPercentage)+'%'],['Organic score',j.organicScore==null?'—':fmt(j.organicScore,0)+'/100']);
+  if(w)flow.push(['Winning buyers',w.winnerBuys??'—'],['Winning sellers',w.winnerSells??'—'],['Early winners',w.earlyWinners??'—'],['Bot buyers',w.botBuys??'—'],['Linked timing',w.clusterSize??'—'],['Creator sold',w.devSoldPct==null?'—':fmt(w.devSoldPct)+'%']);
+  const early=detailScore==='early';
+  const parts=early?t.earlyParts:t.parts, penalty=early?t.earlyPenalty:t.penalty;
+  const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(t.change[k])}</button>`).join('');
+  const metric=cap?money(t.marketCap):price(t.price);
   show('details',esc(t.symbol),`
     <div class="detail-top">${identity(t)}${star(t)}</div>
-    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · <button data-copy="${esc(t.address)}" title="${esc(t.address)}">${short(t.address)} ${icon('copy',14)}</button></div>
-    <div class="priceline"><strong>${price(t.price)}</strong><div class="periods">${[1,6].map(h=>`<button data-hours="${h}" aria-pressed="${detailHours===h}">${h}h</button>`).join('')}</div></div>
-    ${chart}
-    <div class="changes">${['m5','h1','h6','h24'].map((key,i)=>'<div>'+['5m','1h','6h','24h'][i]+' '+percent(t.change[key])+'</div>').join('')}</div>
-    <div class="pairgrid">${pairs.map(([key,value])=>`<div><small>${key}</small><strong>${value}</strong></div>`).join('')}</div>
-    <div class="split"><h3>Signal breakdown <button class="hint" data-do="method" title="How scoring works">${icon('info',15)}</button></h3>${scoreBadge(t.score)}</div>
-    ${t.parts.map(([label,n,max])=>`<div class="part"><span>${label}</span><span class="bar"><i style="width:${100*n/max}%"></i></span><b>${n} / ${max}</b></div>`).join('')}
-    ${t.penalty?'<div class="part negative">Risk deductions <b>−'+t.penalty+'</b></div>':''}
-    <h3>Risk checks</h3>
-    <div class="flags">${t.flags.map(flag=>`<span>${icon('warning',13)}${esc(flag)}</span>`).join('') || 'No flags from these limited checks.'}</div>
-    <p class="fine">Quotes from ${esc(t.source)}${t.jupiter?' with holder data from Jupiter':''} · ${dateTime(lastScan)}. Trading can be manipulated. Contract safety and sellability are unverified.</p>
-    <a class="btn full" target="_blank" rel="noreferrer" href="https://dexscreener.com/${esc(t.chain)}/${esc(t.pairAddress || t.address)}">View on DEX Screener ${icon('outward',16)}</a>`, maintain);
-  plot(dialog.querySelector('.large'),t,detailHours);
+    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · <button data-copy="${esc(t.address)}" title="${esc(t.address)}">${short(t.address)} ${icon('copy',14)}</button> ${stageTag(t)}</div>
+    <div class="priceline"><strong>${metric}</strong><div class="periods">
+      <button data-metric="price" aria-pressed="${!cap}">Price</button><button data-metric="cap" aria-pressed="${cap}">Market cap</button>
+    </div></div>
+    <div class="changes selectable" aria-label="Select period by price change">${buttons}</div>
+    <div class="large" data-range="${detailHours}" data-metric="${detailMetric}" data-fit="${fit?'yes':'no'}" data-plot="${esc(id)}"></div>
+    ${panelGrid(pairs)}
+    <p class="chart-note">${period} price changes and trading totals come from ${esc(t.source)}. ${cap?'Market cap uses reported observations only. ':''}Updated ${new Date(t.observedAt).toLocaleTimeString()}.</p>
+    <div class="detail-actions">${phantomTokenLink(t)}
+      <a class="btn full" target="_blank" rel="noreferrer" href="https://dexscreener.com/${esc(t.chain)}/${esc(t.pairAddress || t.address)}">DEX Screener ${icon('outward',16)}</a>
+    </div>
+    <div class="split"><h3>Signal breakdown <button class="hint" data-do="method" title="How scoring works">${icon('info',15)}</button></h3>${scoreBadge(early?t.earlyScore:t.score)}</div>
+    <div class="periods factor-switch"><button data-breakdown="early" aria-pressed="${early}">Early · ${t.earlyScore}</button><button data-breakdown="momentum" aria-pressed="${!early}">Momentum · ${t.score}</button></div>
+    <p>${t.reasons.slice(0,3).map(esc).join(' · ')}</p>
+    ${parts.map(([label,n,max])=>`<div class="part"><span>${label}</span><span class="bar"><i style="width:${100*n/max}%"></i></span><b>${n} / ${max}</b></div>`).join('')}
+    ${penalty?'<div class="part negative">Deductions and score limits <b>−'+penalty+'</b></div>':''}
+    <div class="split"><h3>Risk checks</h3><span class="risk-label">Severity ${t.riskScore}/100</span></div>
+    <div class="flags">${t.riskFactors.map(([flag,n])=>`<span>${icon('warning',13)}${esc(flag)}${n?' · '+n:''}</span>`).join('')||'No specific warning in the available data.'}</div>
+    <p class="fine">${j?'Holder data from Jupiter.':'No Jupiter holder audit available.'} Contract safety and the ability to sell are unverified. Activity may be manipulated.</p>
+    <h3>Participation and liquidity</h3>${panelGrid(flow)}
+    <p class="fine">Changes compare recent observations or provider windows. ${w?'Wallet data from pumpdata.fun is sampled. “Winning” refers to a historical wallet classification.':'Detailed wallet activity is unavailable for this token.'}</p>
+    <h3>24h outlook</h3>
+    <p>${t.forecast==null?'No validated forecast for this token. Check Signal log → Performance to see the model’s progress.':'Estimated probability of ending at 2× or more after modeled costs: '+fmt(t.forecast*100,2)+'%. Historical performance can change.'}</p>
+    <div id="comparison"></div>`,maintain);
+  plot(dialog.querySelector('.large'),t,detailHours,detailMetric);
+  const data=monitor.report?.contexts?.[t.address];
+  if(t.chain==='solana' && data){
+    const target=$('#comparison');
+      target.innerHTML=`<h3>Similar pump.fun launches</h3><p>${fmt(data.n,0)} historical observations · ${esc(data.brief)}.</p>
+        <div class="changes">${data.rates.map(r=>'<div>'+r.multiple+'× <span>'+fmt(r.rate*100,2)+'%</span></div>').join('')}</div>
+        <p>Share reaching each peak market cap in 24h from the five-minute mark, before costs. These historical rates do not use the current price. Source · pumpdata.fun.</p>`;
+  }
 }
 function searchDialog() {
   show('searchbox','Search tokens',`<label class="query">${icon('search')}<input id="query" type="search" placeholder="Token, symbol or address" autocomplete="off" aria-label="Search all scanned tokens"></label><div id="matches"></div>`);
@@ -332,11 +478,13 @@ function searchDialog() {
 function filterDialog() {
   show('filter','Scanner filters',`<form id="filters">
     <div class="fieldgrid">
-    ${[['min','Minimum cap ($)'],['max','Maximum cap ($)'],['liquidity','Min. liquidity ($)'],['score','Min. score']].map(([key,label])=>
-       `<label>${label}<input type="number" name="${key}" required min="0" max="${key==='score'?100:1e12}" value="${filters[key]}"></label>`).join('')}
+    ${[['min','Minimum cap ($)'],['max','Maximum cap ($)'],['liquidity','Min. liquidity ($)'],['score','Min. momentum'],['earlyMin','Min. early score']].map(([key,label])=>
+       `<label>${label}<input type="number" name="${key}" required min="0" max="${['earlyMin','score'].includes(key)?100:1e12}" value="${filters[key]||0}"></label>`).join('')}
     </div>
+    <label>Signal stage<select name="stage"><option value="">All stages</option>${['Watch','Accelerating','Breakout','Extended','Danger','Quiet'].map(stage=>`<option value="${stage}" ${filters.stage===stage?'selected':''}>${labelStage(stage)}</option>`).join('')}</select></label>
     <label>Maximum pool age<select name="age">${[[0,'Any age'],[1,'1 hour'],[6,'6 hours'],[24,'24 hours'],[72,'3 days'],[168,'7 days'],[720,'30 days']].map(([value,label])=>`<option value="${value}" ${filters.age===value?'selected':''}>${label}</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" name="positive" ${filters.positive?'checked':''}>Positive 5m change only</label>
+    <label class="check"><input type="checkbox" name="safer" ${filters.safer?'checked':''}>Require trading activity and risk checks</label>
     <p>Only tokens with a reported market cap qualify. Filters stay on this device.</p>
     <div class="actions"><button type="button" data-do="clear">Reset defaults</button><button type="submit" class="btn primary">Apply filters</button></div></form>`);
   const form=$('#filters');
@@ -348,23 +496,53 @@ function filterDialog() {
       form.elements.max.setCustomValidity('Choose a maximum at least as high as the minimum.');
       return form.reportValidity();
     }
-    for (const key of ['min','max','liquidity','score','age']) filters[key]=+data.get(key);
+    for (const key of ['min','max','liquidity','score','age','earlyMin']) filters[key]=+data.get(key);
+    filters.stage=data.get('stage');filters.safer=data.has('safer');
     filters.positive=data.has('positive');dialog.close();applyFilters();
   };
 }
 function alertDialog() {
   alerts.unread=0;store('alerts',alerts);showStatus();
-  show('alerts','Momentum alerts',`<form id="alerts-form">
+  show('alerts','Market alerts',`<form id="alerts-form">
     <label class="check"><input type="checkbox" name="enabled" ${alerts.enabled?'checked':''}>Enable alerts on this device</label>
     <div class="fieldgrid"><label>Minimum score<input name="threshold" type="number" min="1" max="100" value="${alerts.threshold}" required></label>
     <label>Track<select name="scope"><option value="all">Scanner filters</option><option value="watch" ${alerts.onlySaved?'selected':''}>Watchlist only</option></select></label></div>
-    <p>Get alerted when a token newly qualifies with positive 5m momentum. Each token can alert once per hour while Capflare is running. System notifications require permission.</p>
+    <label>Signal type<select name="mode">${[['all','Early signals and breakouts'],['early','Accumulating or accelerating'],['break','Breakouts only']].map(([key,label])=>`<option value="${key}" ${alerts.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label class="check"><input name="danger" type="checkbox" ${alerts.danger?'checked':''}>Warn on danger for any saved token</label>
+    <p>Early stages use the early score. Breakouts use momentum. After the first scan, new matches can alert once per stage per hour. Keep Capflare running.</p>
+    ${isDesktop&&window.capflareDiscord?`<fieldset class="discord"><legend>Discord</legend>
+    <label class="check"><input type="checkbox" name="discord" ${alerts.discord?'checked':''}>Forward alerts to a channel</label>
+    <input type="password" name="webhook" placeholder="https://discord.com/api/webhooks/…" aria-label="Discord webhook URL" autocomplete="off">
+    <p id="discord-note">Checking saved webhook…</p><button type="button" id="remove-hook" hidden>Forget webhook</button>
+    <p>Enabling forwarding shares matching token details with that channel. Windows encrypts the webhook on this PC.</p></fieldset>`:'<p>Discord forwarding is available in the Windows app.</p>'}
     <button class="btn primary full" type="submit">Save alerts</button>
     </form><h3>Recent alerts</h3>
-    ${alerts.events.slice(0,15).map(e=>`<button class="match" data-open="${esc(e.id)}" ${byId(e.id)?'':'disabled'}><b>${esc(e.symbol)}</b><span>${dateTime(e.time)}</span>${scoreBadge(e.score)}</button>`).join('')||'<p>No alerts recorded yet.</p>'}`);
-  $('#alerts-form').onsubmit=async ev=>{
+    ${alerts.events.slice(0,15).map(e=>`<button class="match" data-open="${esc(e.id)}" ${byId(e.id)?'':'disabled'}><b>${esc(e.symbol)}</b><span>${esc(labelStage(e.stage))} · ${dateTime(e.time)}</span>${scoreBadge(e.score)}</button>`).join('')||'<p>No alerts recorded yet.</p>'}`);
+  const form=$('#alerts-form'), discord=window.capflareDiscord, note=$('#discord-note'), remove=$('#remove-hook');
+  if(discord && note){
+    const info=ok=>{
+      note.textContent=ok?'Webhook saved. Leave the field blank to keep it.':'Paste the webhook for your Discord channel.';
+      remove.hidden=!ok;
+    };
+    discord.configured().then(info).catch(()=>info(false));
+    remove.onclick=async()=>{
+      if(await discord.save('')){
+        alerts.discord=false;form.elements.discord.checked=false;
+        store('alerts',alerts);info(false);
+      }
+    };
+  }
+  form.onsubmit=async ev=>{
     ev.preventDefault();
     const data = new FormData(ev.target);
+    if(discord&&note){
+      const url=String(data.get('webhook')||'').trim();
+      try{
+        if(url && !await discord.save(url)){note.textContent='Invalid webhook or Windows encryption unavailable.';return;}
+        if(data.has('discord')&&!await discord.configured()){note.textContent='Enter a valid Discord webhook first.';return;}
+      }catch{note.textContent='Webhook could not be saved.';return;}
+    }
+    Object.assign(alerts,{mode:data.get('mode'),danger:data.has('danger'),discord:data.has('discord')});
     alerts.enabled=data.has('enabled');
     alerts.threshold=+data.get('threshold');
     alerts.onlySaved=data.get('scope')==='watch';
@@ -378,18 +556,13 @@ function alertDialog() {
 }
 function method() {
   show('method','How scoring works',`<p>Capflare ranks recent momentum on a 0–100 scale. A score of 80 does not mean an 80% chance of a gain. The weights are rules of thumb and have no validated prediction rate.</p>
-  <h3>What earns points</h3>
-  <ul><li><b>Price momentum · 30</b> — 22 points for 5m gains up to 15%, plus 8 for 1h gains up to 55%.</li>
-  <li><b>Volume acceleration · 25</b> — 5m volume compared with the preceding 55 minutes in five-minute units, adjusted for young pools. At least ten prior minutes and $100 in baseline volume are required.</li>
-  <li><b>Buy pressure · 15</b> — the buy share of recent trades, discounted for small samples.</li>
-  <li><b>Trading activity · 15</b> — counts and dollar volume together, capped at 32 trades and $3,000 in five minutes.</li>
-  <li><b>Liquidity · 15</b> — pool depth in dollars and relative to market cap.</li></ul>
-  <p>Deductions apply for a drop greater than 5% in five minutes (15), liquidity below $5K or unavailable (10), or 10+ trades without a sell (25).</p>
-  <h3>Scanner groups</h3>
-  <p>Early movers have a cap of $100K or less with a positive 5m move. Volume surges need at least 2× baseline and $500 in 5m volume. New pairs are under a day old. Highlight cards use your filters across all groups. The volume card spotlights rising tokens with above-average volume and at least $500 traded in 5m. The top gainer requires $1K in hourly volume. Charts show up to six hours of prices.</p>
-  <h3>Signal log</h3>
-  <p>Capflare records the first score of 70+ with gains, buys and sells in the last five minutes, a $10K–$3M cap and $3K+ liquidity. Records show observed price changes, excluding fees and slippage. The 24h result requires a quote within five minutes after that mark. A late observation can exceed the peak recorded during the first 24h.</p>
-  <p>Keep the app running to collect quotes. Your last 400 signals stay here for up to seven days. Active signals get follow-up requests even outside discovery lists. Missing quotes leave gaps.</p>
+  <h3>Early score</h3>
+  <p>Volume pickup earns 25 points, buy demand 20, broader participation 15, liquidity and holder growth 15, organic and tracked wallet activity 15, and early timing 10. It can flag buying pressure while the price is flat or down slightly.</p>
+  <h3>Momentum</h3><p>Price gains supply 30 points, volume acceleration 25, buy pressure 15, trading activity 15 and liquidity 15. The five-minute volume ratio compares with the previous 55 minutes or available pool history, with at least ten minutes and $100 of baseline volume.</p>
+  <h3>Stages and risks</h3><p>Building up includes accumulation and acceleration. Breakouts require strong recent price and momentum data. Large prior moves are flagged as overextended. Danger takes priority at 60 risk points. Quiet means no stage was detected. Rankings prioritize active signals and push overextended and dangerous pairs down.</p>
+  <p>Quality checks include $5K of liquidity, a 2% depth-to-cap ratio, $500 of five-minute trading, at least ten trades including two each way, and risk below 55. Scores deduct 35% of risk points, with further limits when quality checks fail. Organic and wallet data cover only selected assets. Wallet counts do not establish distinct owners.</p>
+  <h3>Signal log</h3><p>The first eligible accumulation, acceleration or breakout per token starts a 24h watch. The log tracks observed peaks, drops, milestones and checkpoint changes before costs. Missing quotes stay missing. The public collector runs every three minutes. Device history stays local for up to 14 days or 600 entries.</p>
+  <p>The separate learned model evaluates 24h outcomes after assumed costs of 1% on each side. See Signal log → Performance for validation checks.</p>
   <h3>Limits</h3>
   <p>Discovery uses selected trending, new and promoted assets. Coverage is incomplete. Small pools can be manipulated, and a liquidity figure cannot guarantee a sale. Inspect contracts independently. You can lose your entire stake.</p>
   <button class="btn full" data-do="feed">View data sources ${icon('arrow',16)}</button>`);
@@ -397,20 +570,22 @@ function method() {
 function feedInfo() {
   show('feed','Market data',`<div class="split"><b>${tokens.length} quotes</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
     <p>${esc(failure || (loading?'Scanning for live markets…':'Live quotes refresh about once a minute. Providers may cache data.'))}</p>
+    <p>The 10s scan checks up to 24 priority tokens, including the open token and up to 12 saved tokens. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
+    <h3>Cloud collector</h3><p>${monitor.report?'Last scan '+dateTime(monitor.report.asOf)+' · '+fmt(monitor.report.observations,0)+' observations.':'Waiting for the collector.'} ${monitor.cloudError?'Latest request failed.':''}</p>
     <h3>Sources this scan</h3><p>${esc(meta.sources?.join(' · ')||'None yet')}</p>
     <p class="warn">${esc(meta.warnings?.join(' '))}</p>
     <p>DEX Screener provides pool quotes. Jupiter and GeckoTerminal also supply trending tokens and backup quotes. pumpdata.fun adds Solana launches. Quotes may vary between pools. We use reported market cap, without substituting fully diluted value.</p>
-    <p>Charts show up to six hours of GeckoTerminal candles plus the latest price. Some Solana charts use pumpdata.fun at the current SOL/USD rate. Where history is missing, prices come from local observations or estimates using reported changes.</p>
-    <p>Watchlists, alerts and signal history live only on this device. Market requests include the token addresses being tracked.</p>`);
+    <p>Charts combine one- or five-minute GeckoTerminal closes, cloud observations and local quotes. Some Solana charts use pumpdata.fun at the current SOL/USD rate. Where history is missing, prices come from local observations or estimates using reported changes.</p>
+    <p>Watchlists, alert settings and followed addresses stay on this device. Providers receive the addresses you look up or follow. The cloud collector independently tracks public markets. Phantom connects only when requested.</p>`);
 }
 const actions = {
-  close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
+  export:exportLog,close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
   more:()=>{limit+=30; if(page==='signals') renderLog();else renderTable();},
   top:()=>window.scrollTo({top:0,behavior:'smooth'}),
   clear:()=>{filters={...defaults};group='all';if(dialog.open)dialog.close();applyFilters();}
 };
 document.addEventListener('click',async ev=>{
-  const target = ev.target.closest('button,[data-open]');
+  const target = ev.target.closest('button,[data-open],[data-event]');
   if(!target) return;
   const d = target.dataset;
   if(d.copy) {
@@ -422,17 +597,22 @@ document.addEventListener('click',async ev=>{
     } catch {window.prompt('Copy token address',d.copy);}
   } else if(d.save) watch(d.save);
   else if(d.open) details(d.open);
-  else if(d.do) actions[d.do]();
+  else if(d.do && Object.hasOwn(actions,d.do)) actions[d.do]();
   else if(d.hours) {detailHours=+d.hours;details(detailID,true);}
+  else if(d.metric){detailMetric=d.metric;details(detailID,true);}
+  else if(d.breakdown){detailScore=d.breakdown;details(detailID,true);}
+  else if(d.log){logPage=d.log;limit=30;renderLog();}
+  else if(d.order){logDesc=logOrder===d.order?!logDesc:true;logOrder=d.order;renderLog();}
+  else if(d.event){eventRecord(d);}
   else if(d.group) {
     group=d.group;limit=30;
-    sort=group==='fresh'?'age':'score';desc=group!=='fresh';render();
+    sort=group==='fresh'?'age':group==='setup'?'earlyScore':group==='volume'?'volume':'priority';desc=group!=='fresh';render();
   } else if(d.sort) {
     desc=d.sort===sort?!desc:!['age','token'].includes(d.sort);
     sort=d.sort;renderTable();
   }
 });
-dialog.addEventListener('close',()=>{modal='';detailID='';dialog.replaceChildren();});
+dialog.addEventListener('close',()=>{modal='';closeChart();dialog.replaceChildren();});
 dialog.addEventListener('click',ev=>{
   if (ev.target!==dialog) return;
   const b=dialog.getBoundingClientRect();
@@ -440,6 +620,7 @@ dialog.addEventListener('click',ev=>{
 });
 document.addEventListener('keydown',e=>{
   if (!dialog.open && e.key==='/' && !e.ctrlKey && !e.metaKey) {e.preventDefault();searchDialog();}
+  if (e.key==='Enter' && e.target.matches('tr[data-event]')) eventRecord(e.target.dataset);
   if (e.key==='Enter' && e.target.matches('tr[data-open]')) details(e.target.dataset.open);
 });
 $('#status').onclick=feedInfo;
@@ -450,7 +631,9 @@ $('#search').onclick=searchDialog;
 window.addEventListener('hashchange',navigate);
 function tick() {
   showStatus();
-  if(!loading && Date.now()>=nextScan && (!document.hidden || isDesktop)) scan();
+  if(loading|| (document.hidden&&!isDesktop))return;
+  if(Date.now()>=nextScan)scan();
+  else if(!failure && !fastLoading && tokens.length && Date.now()>=nextFast && nextScan-Date.now()>2500)fastScan();
 }
 navigate();
 scan();
