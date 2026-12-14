@@ -1,0 +1,223 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { chartWindow, priceDrawing, renderChart } from '../web/chart.js'
+import { displaySeries, candleSeries } from '../web/plots.js'
+import { copyViewport, createSpotlight, leaders } from '../web/spotlight.js'
+
+const minute = 60_000
+const now = Date.UTC(2026, 9, 22, 14)
+const at = minutesAgo => now - minutesAgo * minute
+const market = {
+  id: 'solana:mint', pairAddress: 'pool', source: 'DEX Screener', observedAt: now,
+  price: 2, marketCap: 40_000, change: { h1: 12 },
+}
+const noBars = { interval: minute, points: [] }
+const line = values => ({ points: values.map((value, i) => ({
+  value, time: at(values.length - 1 - i), source: market.source,
+})), start: at(60), end: now, fresh: true, range: '1h' })
+const history = (rows, extra = {}) => Object.assign(rows, {
+  source: 'GeckoTerminal', pairAddress: market.pairAddress, intervalMs: minute, ...extra,
+})
+
+test('zoom and pan use elapsed time and recompute bounds from the visible quotes', () => {
+  const series = line(Array.from({ length: 20 }, (_, i) => 20 - i))
+  const recent = chartWindow(series, noBars, 'line', 2)
+  assert.equal(recent.end, now)
+  assert.equal(recent.start, at(9.5))
+  assert.equal(recent.points.length, 10)
+  assert.deepEqual([recent.low, recent.high], [1, 10])
+  assert.ok(recent.x(recent.points[0].time) > recent.pad)
+  assert.ok(recent.y(10) < recent.y(1))
+  const early = chartWindow(series, noBars, 'line', 2, 90 * minute)
+  assert.equal(early.start, at(19))
+  assert.equal(early.end, at(9.5))
+  assert.deepEqual([early.low, early.high], [11, 20])
+  assert.equal(early.x(early.start), early.pad)
+  assert.equal(chartWindow(series, noBars, 'line', 100, -minute).zoom, 5)
+  assert.equal(series.points.length, 20)
+})
+
+test('sparse zoom falls back to actual observations, with dashed gaps and no filled area', () => {
+  const series = line([1, 2, 3, 4, 5, 6, 7, 8])
+  for (const point of series.points.slice(0, -1)) point.time -= 50 * minute
+  series.points.at(-1).breakBefore = true
+  const view = chartWindow(series, noBars, 'line', 2)
+  assert.equal(view.zoom, 1)
+  assert.deepEqual(view.points.map(p => p.time), series.points.map(p => p.time))
+  const { drawing, gaps } = priceDrawing(view, 'gapped')
+  assert.equal(gaps, 1)
+  assert.match(drawing, /class="guide"[^>]+stroke-dasharray/)
+  assert.doesNotMatch(drawing, /class="area"|NaN|Infinity/)
+})
+
+test('flat micro-prices have a finite scale and single observations never draw a trend', () => {
+  for (const values of [[], [1e-10], Array(12).fill(1e-10)]) {
+    const view = chartWindow(line(values), noBars, 'line')
+    const { drawing, ticks } = priceDrawing(view, 'tiny')
+    if (values.length < 2) {
+      assert.equal(drawing, '')
+      assert.deepEqual(ticks, [])
+      continue
+    }
+    assert.ok(ticks.every(Number.isFinite))
+    assert.ok(view.lower < 1e-10 && view.upper > 1e-10)
+    assert.ok(view.y(1e-10) > view.top && view.y(1e-10) < view.plotBottom)
+    assert.doesNotMatch(drawing, /NaN|Infinity|class="area"/)
+  }
+})
+
+test('candles use completed market extremes and recorded volume, never the spot quote', () => {
+  const bars = candleSeries(market, 1, history([
+    { time: at(9), open: 8, price: 7, low: 6, high: 10, volume: 60 },
+    { time: at(8), open: 7, price: 7, low: 7, high: 7, volume: 0 },
+    { time: at(1), open: 7, price: 9, low: 5, high: 11 },
+    { time: at(-1), open: 7, price: 20, low: 1, high: 25, volume: 800 },
+  ]))
+  const series = line([1, 2])
+  const view = chartWindow(series, bars, 'candles')
+  assert.equal(view.candles, true)
+  assert.deepEqual([view.low, view.high, view.end], [5, 11, at(1)])
+  assert.equal(view.hasVolume, true)
+  const { drawing, gaps } = priceDrawing(view, 'bars')
+  assert.equal(gaps, 1)
+  assert.equal(drawing.match(/class="candle"/g).length, 2)
+  assert.equal(drawing.match(/<rect /g).length, 3) // two bodies and one volume bar
+  assert.doesNotMatch(drawing, /class="trace"|NaN|Infinity/)
+  assert.equal(chartWindow(series, { ...bars, hideVolume: true }, 'line').hasVolume, false)
+  assert.equal(chartWindow(series, { ...bars, points: bars.points.slice(1) }, 'candles').candles, false)
+})
+
+test('a converted series stands alone and yields to fresher measured USD observations', () => {
+  const converted = history([5, 4, 3, 2, 1].map(n => ({ time: at(n), price: n * 10 })), {
+    estimated: true, source: 'pumpdata.fun (at current SOL/USD)',
+  })
+  const data = displaySeries(market, 1, 'price', [], converted, [], now)
+  assert.deepEqual(data.points.map(p => p.value), [50, 40, 30, 20, 10])
+  assert.ok(data.points.every(p => p.converted))
+  assert.equal(chartWindow(data, noBars, 'line').end, at(1))
+  const el = surface()
+  renderChart(el, { series: data, bars: { ...noBars, source: converted.source, estimated: true },
+    hours: 1, metric: 'price', id: 1 })
+  assert.match(el.innerHTML, /≈ USD/)
+  el.graph.onkeydown({ key: 'End', preventDefault() {} })
+  assert.match(el.output.textContent, /≈ \$10/)
+  assert.equal(Number(el.graph.dataset.inspectedTime), at(1))
+  const local = [6, 5, 4, 3, 2, 1].map(n => ({ time: at(n), price: n / 10 }))
+  const direct = displaySeries(market, 1, 'price', local, converted, [], now)
+  assert.equal(direct.points.at(-1).value, market.price)
+  assert.ok(direct.points.every(p => !p.converted))
+  for (const remote of [
+    Object.assign(converted.slice(0, 3), { estimated: true, intervalMs: minute }),
+    Object.assign(converted.slice(), { estimated: true, intervalMs: minute, pairAddress: 'other' }),
+  ]) {
+    assert.deepEqual(displaySeries(market, 1, 'price', [], remote, [], now).points.map(p => p.value), [market.price])
+  }
+})
+
+test('cap windows include only measured caps for the selected pool and provider', () => {
+  const quote = { source: market.source, pairAddress: market.pairAddress, price: 700 }
+  const data = displaySeries(market, 1, 'cap', [], history([{ time: at(20), price: 3 }]), [
+    { ...quote, time: at(60), cap: 80_000 },
+    { ...quote, time: at(30), cap: null },
+    { ...quote, time: at(25), cap: 1, pairAddress: 'other' },
+    { ...quote, time: at(12), cap: 20, source: 'Jupiter' },
+    { time: at(50), cap: 999_999 },
+  ], now)
+  const view = chartWindow(data, noBars, 'line')
+  assert.deepEqual(view.points.map(p => p.value), [80_000, 40_000])
+  assert.equal(data.delta, -50)
+  assert.equal(view.hasVolume, false)
+  const el = surface()
+  renderChart(el, { series: data, bars: noBars, hours: 1, metric: 'cap', id: 1 })
+  assert.match(el.innerHTML, /aria-label="Market cap/)
+  assert.doesNotMatch(el.innerHTML, /data-chart="candles"|Vol · USD/)
+  assert.equal(el.dataset.trend, 'fall')
+})
+
+// The renderer needs only the chart surface and overlay elements for inspection.
+function surface() {
+  const graph = { dataset: {}, getBoundingClientRect: () => ({ left: 50, width: 320, height: 150 }) }
+  const output = { style: {}, offsetWidth: 150, offsetHeight: 20 }
+  const nodes = { '.plot': graph, output, '.cross': { style: {} }, '.cursor-dot': { style: {} } }
+  return {
+    dataset: {}, ownerDocument: { activeElement: {} }, contains: () => false,
+    querySelector: selector => nodes[selector], querySelectorAll: () => [],
+    graph, output,
+  }
+}
+
+test('waiting, disputed, and missing history views never show an invented trace or price scale', () => {
+  for (const [loading, conflict, message] of [[true, false, /Loading/], [false, true, /Quotes disagree/],
+    [false, false, /No earlier price/]]) {
+    const el = surface()
+    renderChart(el, { series: line(conflict ? [] : [2]), bars: noBars, hours: 1, metric: 'price',
+      id: 1, loading, conflict })
+    assert.match(el.innerHTML, message)
+    assert.doesNotMatch(el.innerHTML, /NaN|Infinity|class="trace"|data-zoom-by=/)
+    el.graph.onpointermove({ clientX: 50 })
+    assert.equal(el.graph.dataset.inspectedTime, undefined)
+  }
+})
+
+test('confirmed idle intervals disclose no trades and are excluded from observation counts', () => {
+  const trades = history([{ time: at(3), price: 1 }], {
+    idle: [{ time: at(2), price: 1 }, { time: at(1), price: 1 }],
+  })
+  const series = displaySeries(market, 1 / 12, 'price', [], trades, [], now)
+  const el = surface()
+  renderChart(el, { series, bars: noBars, hours: 1 / 12, metric: 'price', id: 1 })
+  assert.match(el.innerHTML, /2 observations/)
+  el.graph.onkeydown({ key: 'ArrowLeft', preventDefault() {} })
+  assert.equal(Number(el.graph.dataset.inspectedTime), at(1))
+  assert.match(el.output.textContent, /No trades/)
+  el.graph.onpointermove({ clientX: 9999 })
+  assert.equal(Number(el.graph.dataset.inspectedTime), now)
+  assert.doesNotMatch(el.output.textContent, /No trades/)
+  assert.equal(el.output.style.left, '170px')
+})
+
+test('spotlight rankings use distinct contracts and preserve each metric’s eligibility rules', () => {
+  const row = (id, change, earlyScore, acceleration, h1, stage = 'Watch') => ({
+    ...market, id, symbol: id, chain: 'solana', dex: 'Example', stage, eligible: true,
+    change: { h1: change }, earlyScore, acceleration, volume: { h1, m5: 900 },
+    buys: { m5: 4 }, sells: { m5: 3 },
+  })
+  const items = [row('A', 30, 99, 6, 4000), row('B', 4, 88, 5, 3000), row('C', 6, 5, 3, 2000),
+    row('D', 5, 1, 1, 10_000), row('E', 100, 100, 20, 50_000, 'Danger')]
+  assert.deepEqual(leaders(items).map(p => p.token.id), ['A', 'B', 'C', 'D'])
+  assert.deepEqual(leaders(items, true).map(p => p.token.id), ['E', 'D', 'A', 'B'])
+  assert.equal(leaders([items[0], items[0]]).length, 1)
+  assert.deepEqual(leaders([]), [])
+
+  // No mounted chart here, so this tests selection without network requests.
+  const root = { querySelector: () => null, replaceChildren() { this.innerHTML = '' } }
+  const spot = createSpotlight(root, () => '')
+  spot.render(items)
+  spot.pick('C')
+  spot.range(6)
+  spot.render([...items].reverse())
+  assert.equal(spot.id, 'C')
+  assert.equal(spot.hours, 6)
+  spot.toggle()
+  spot.render(items)
+  assert.doesNotMatch(root.innerHTML, /data-plot=/)
+  spot.pick('B')
+  spot.render(items)
+  assert.match(root.innerHTML, /data-plot="B"/)
+  spot.reset()
+  assert.equal(spot.hours, 1)
+  spot.render([])
+  assert.equal(root.innerHTML, '')
+})
+
+test('viewport transfers style and zoom but copies inspection only for a focused graph', () => {
+  const source = surface()
+  source.dataset = { zoom: '2', offset: '15000', style: 'candles', request: 'obsolete', plot: 'old' }
+  source.graph.dataset.inspectedTime = String(at(2))
+  const target = { dataset: { plot: 'current' } }
+  copyViewport(source, target)
+  assert.deepEqual(target.dataset, { plot: 'current', zoom: '2', offset: '15000', style: 'candles' })
+  source.ownerDocument.activeElement = source.graph
+  copyViewport(source, target)
+  assert.equal(target.dataset.inspectedTime, String(at(2)))
+})

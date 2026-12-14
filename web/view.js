@@ -3,7 +3,7 @@ export function rememberFocus(root) {
   const active=root.ownerDocument.activeElement;
   if(!active || !root.contains(active))return;
   const keys=active.getAttributeNames().filter(k=>k==='id'||k==='href'||k.startsWith('data-')&&k!=='data-inspected-time');
-  const special=['.plot','.fit-chart','summary'].find(s=>active.matches(s));
+  const special=['.plot','summary'].find(s=>active.matches(s));
   if(!keys.length && !special)return;
   const selector=special || active.localName+keys.map(key=>'['+key+']').join('');
   const matches=()=>[...root.querySelectorAll(selector)].filter(el=>
@@ -13,7 +13,7 @@ export function rememberFocus(root) {
   return ()=>{
     if(active.isConnected)return;
     let replacement=matches()[index];
-    if((!replacement || replacement.disabled) && active.matches('.fit-chart,[data-chart]'))replacement=root.querySelector('.plot');
+    if((!replacement || replacement.disabled) && active.matches('[data-zoom-by],[data-chart]'))replacement=root.querySelector('.plot');
     replacement?.focus({preventScroll:true});
   };
 }
@@ -33,7 +33,7 @@ export function refreshView(root,update) {
   const tabs=root.querySelector('.tabs');
   const selected=tabs?.querySelector('[aria-pressed=true]');
   const left=tabs?.scrollLeft ?? 0;
-  const positions=['#leaders','.tablebox.ledger','.tablebox:not(.ledger)'].map(selector=>[selector,root.querySelector(selector)?.scrollLeft]);
+  const positions=['#leaders','.picks','.tablebox.ledger','.tablebox:not(.ledger)'].map(selector=>[selector,root.querySelector(selector)?.scrollLeft]);
   update();
   for(const [selector,x] of positions){
     const region=x && root.querySelector(selector);

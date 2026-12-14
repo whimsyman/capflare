@@ -42,31 +42,34 @@ function observed(report,log,now) {
   const first=starts.length ? Math.min(...starts)+86400000 : null
   const pending=s.count-s.mature
   const checkpoints=checkpointView(cloud?report.checkpoints?.overall:checkpointStats(log,now))
-  return `<section class="lab-card">
+  return `<section class="lab-card lab-wide lab-outcomes">
     <div class="lab-head"><h2>Signal outcomes</h2><span class="${stale?'warn':''}">${stale?'Delayed · ':''}${source}</span></div>
-    <div class="lab-stage">
+    <div class="lab-values">
+      ${metric('Tracking',num(pending))}${metric('24h closes',num(s.settled))}${metric('Missed closes',num(s.missed))}
+      ${metric('Median 24h',median(s.median),tone(s.median))}
+    </div>
+    <div class="lab-comparison">
+      <div><h3>Signals by stage</h3><div class="lab-stage">
       <div class="lab-ring">
         <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="51"/>${segments}</svg>
         <b>${num(s.count)}</b><span>Signals</span>
       </div>
-      <table class="lab-ledger"><thead><tr><th>Entry stage</th><th>Total</th><th>Closed</th><th>Median</th></tr></thead>
+      <table class="lab-ledger" aria-label="24-hour outcomes by entry stage"><thead><tr><th>Entry stage</th><th>Total</th><th>Closed</th><th>Median</th></tr></thead>
         <tbody>${stages.map((r,i)=>`<tr><th scope="row"><i class="lab-s${i}"></i>${labelStage(r.stage)}</th>
           <td>${num(r.count)}</td><td>${num(r.settled)}</td><td class="${tone(r.median)}">${median(r.median)}</td></tr>`).join('')}</tbody>
       </table>
+      </div></div>
+      <div><h3>Returns after entry</h3>${checkpoints?checkpoints+'<p>Recorded counts quotes from completed windows. Higher shows the share that rose above the entry price.</p>':
+        '<div class="lab-awaiting">'+icon('clock',18)+'<span>Checkpoint results are unavailable for this sample.</span></div>'}</div>
     </div>
-    <div class="lab-values">
-      ${metric('Tracking',num(pending))}${metric('24h closes',num(s.settled))}${metric('Missed',num(s.missed))}
-      ${metric('Median 24h',median(s.median),tone(s.median))}
-    </div>
-    ${checkpoints?checkpoints+'<p>Recorded prices out of elapsed windows, including the five-minute grace period. Higher is the share above entry among recorded prices. Returns exclude costs.</p>':''}
-    ${s.mature ? `<div class="lab-peak">
+    ${s.mature ? `<div class="lab-milestones"><h3>Milestones within 24 hours</h3><div class="lab-peak">
       ${[...multiples.map((k,i)=>[k+'×',s.hits[i]]),['$1M cap',s.million],['−50%',s.halved]].map(([label,hits],i)=>
         `<div class="lab-hit"><span>${label}</span><div><i class="${i===5?'lab-loss':''}" style="width:${clamp(100*hits/s.mature)}%"></i></div>
           <b>${num(hits)}</b> ${ratio(hits,s.mature)}</div>`).join('')}
-      </div><p>${num(s.winners)} closed higher and ${num(s.settled-s.winners)} closed flat or lower. Milestones use all ${num(s.mature)} elapsed windows, including missed closes. A signal can reach several.</p>` :
+      </div><p>${num(s.winners)} closed higher and ${num(s.settled-s.winners)} closed flat or lower. One signal can reach several milestones. Rates include all ${num(s.mature)} elapsed windows, even those with missing closes.</p></div>` :
       `<div class="lab-pending">${icon('clock',17)}<div><strong>${first?(cloud&&report.signals.length<s.count?'A 24h window ends ':'Next 24h window ends ')+stamp(first):pending?'Waiting for closing prices':'Waiting for qualifying signals'}</strong>
         <p>As windows close, see how often prices hit 2×, 5×, 10× or 100×, fall by half, or reach a $1M market cap.</p></div></div>`}
-    <p>Up to 14 days of signals. The 24h close uses the first fresh quote within five minutes after the 24h mark. The median excludes missed closes. Returns are before costs. Scans can miss highs and lows.${!cloud?' Keep Capflare open to collect local results.':''}</p>
+    <p>Results cover up to 14 days and exclude trading costs. Each close uses the first fresh quote within five minutes after its checkpoint. The median excludes missing closes. Scans can miss highs and lows.${!cloud?' Keep Capflare open to collect local results.':''}</p>
   </section>`
 }
 
@@ -95,7 +98,7 @@ function validation(report,localModel,now) {
   const remote=!!report?.model
   const model=remote ? report.model : localModel
   const s=model?.summary
-  if(!s) return '<section class="lab-card lab-wide"><h2>Forecast validation</h2><p>Validation data are unavailable. Live probability estimates stay hidden until a model passes the checks.</p></section>'
+  if(!s) return '<section class="lab-card"><div class="lab-head"><h2>Forecast validation</h2></div><div class="lab-awaiting">'+icon('clock',18)+'<span>Validation data are unavailable. Live probability estimates stay hidden until a model passes the checks.</span></div></section>'
   const stale=now-model.trainedAt>36*3600000 || remote && (report.failure || now-report.asOf>600_000 || now<report.asOf)
   const cleared=model.ready && s.networks?.some(n=>n.ready)
   const status=stale?'Evaluation expired':cleared?'Checks passed':s.days<30?'Collecting outcomes':'Estimates withheld'
@@ -103,7 +106,7 @@ function validation(report,localModel,now) {
   // The collector refreshes between evaluations. Keep all validation counts
   // on one snapshot so the entry count reconciles with the outcomes below.
   const collection=remote ? ' The cloud collector has logged '+num(report.observations)+' entries since '+stamp(report.started)+'.' : ''
-  return `<section class="lab-card lab-wide">
+  return `<section class="lab-card">
     <div class="lab-head"><h2>Forecast validation</h2><span class="${cleared&&!stale?'up':''}">${status}</span></div>
     <p>Can a token double after 24 hours with a modeled 1% cost on each side? This test includes eligible tokens even when they never triggered a signal.</p>
     <div class="lab-progress">
@@ -130,5 +133,5 @@ function validation(report,localModel,now) {
 
 export function labHTML(report, log=[], localModel=null) {
   const now=Date.now()
-  return `<div class="lab">${observed(report,log,now)}${historic()}${validation(report,localModel,now)}</div>`
+  return `<div class="lab">${observed(report,log,now)}${validation(report,localModel,now)}${historic()}</div>`
 }

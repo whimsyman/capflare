@@ -1,7 +1,8 @@
+import {renderChart} from './chart.js';
 import {fetchHistory} from './history.js';
 import {historicalSol} from './benchmarks.js';
 import {archive} from './cloud.js';
-import {esc, price, money, percent} from './ui.js';
+import {price, percent} from './ui.js';
 import {HOUR, DAY} from './signals.js';
 import {comparison,reliableQuote} from './freshness.js';
 
@@ -75,7 +76,7 @@ async function cached(key,task,ttl){
   if(!pending.has(key))pending.set(key,Promise.resolve().then(task).catch(()=>[]).then(values=>{
     pending.delete(key);
     const now=Date.now();
-    if(values.length)cache.set(key,{time:now,values,retryAt:now+ttl});
+    if(values.length || values.lastTrade)cache.set(key,{time:now,values,retryAt:now+ttl});
     else {
       // Retry briefly, without re-dating old candles or exchange rates.
       const previous=cache.get(key);
@@ -186,7 +187,7 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   const segments=[];
   for(const point of points) {
     const prev=segments.at(-1)?.at(-1);
-    const limit=prev?.interval && point.interval ? Math.max(prev.interval,point.interval)*1.75 : gap;
+    const limit=prev?.interval && point.interval ? Math.max(15_000,Math.max(prev.interval,point.interval)*1.75) : gap;
     const samePool=prev?.verified && point.verified && !prev.converted && !point.converted;
     point.breakBefore=!!prev && ((prev.stream!==point.stream && !samePool) || point.time-prev.time>limit);
     if(!prev||point.breakBefore) segments.push([]);
@@ -247,9 +248,6 @@ function activity(t){
   return `<span class="spark-stats"><small>Trades · 1h</small><span class="split-count"><b>${a.toLocaleString()} buys</b><b>${b.toLocaleString()} sells</b></span>
     <span class="split-track"><span style="width:${share}%"></span></span></span>`;
 }
-function shortSource(name) {
-  return name?.split(' (')[0] || 'Market';
-}
 function readout(t,h,metric,local,remote,now,cloud){
   // Use the same rolling price change that appears in the scanner. A market
   // cap comparison always needs a real reported cap for the same pool.
@@ -259,224 +257,70 @@ function readout(t,h,metric,local,remote,now,cloud){
     return {time:null,change,source:t.source};
   return periodChange(t,h,metric,local,remote,now,cloud);
 }
-function nearest(points,at,gap){
-  return inspectSeries(points,at,gap) || points.reduce((best,p)=>
-    !best||Math.abs(at-p.time)<Math.abs(at-best.time)?p:best,null);
-}
-function axisLabels(low,high,cap){
-  if(!positive(low)||!positive(high))return '';
-  const values=high===low?[high]:[high,(low+high)/2,low];
-  let labels=values.map(cap?money:price);
-  if(new Set(labels).size!==values.length)labels=values.map(v=>'$'+v.toLocaleString('en-US',{maximumSignificantDigits:7}));
-  return `<div class="y-labels" aria-hidden="true">${labels.map(v=>`<span>${v}</span>`).join('')}</div>`;
-}
-function draw(el,t,hours,metric,local,remote,cloud,loading) {
-  const detail=el.classList.contains('large'), now=Date.now(), cap=metric==='cap';
-  const width=hours*HOUR;
-  const data=buildSeries(t,hours,metric,local,remote,cloud,detail,false,now);
-  let {start,end,min,max,measured,first,segments,points,canFit,gap,fresh}=data;
-  const bars=detail&&!cap?candleSeries(t,hours,remote,now):null;
-  const candles=bars?.points.length>=2 && el.dataset.style==='candles';
-  if(candles){
-    points=bars.points;
-    gap=bars.interval*1.75;
-    first=points[0].time;
-    canFit=first>end-width*.88;
-    min=Math.min(...points.map(p=>p.low));
-    max=Math.max(...points.map(p=>p.high));
-    measured=points.length;
+// A venue-less archive cannot be used to fill a chart for a specific pool.
+// Prefer measured USD samples. If a converted candle series offers better
+// history, show it independently and keep the spot quote in the header.
+export function displaySeries(t,hours,metric,local,remote,cloud,now) {
+  const known=cloud.filter(p=>p.source&&p.pairAddress);
+  const direct=buildSeries(t,hours,metric,local,remote.estimated?[]:remote,known,true,false,now);
+  if(metric==='cap'||!remote.estimated||!sameAsset(t,remote))return direct;
+  const points=remote.filter(p=>p.time>=direct.start&&p.time<=direct.end&&p.time>= (t.createdAt||0)&&
+    sameAsset(t,p)&&positive(p.price)&&Number.isSafeInteger(p.time))
+    .map(p=>({time:p.time,value:p.price,source:remote.source,converted:true,interval:remote.intervalMs}));
+  if(points.length<2 || direct.end-points.at(-1).time>Math.max(2*remote.intervalMs,120_000))return direct;
+  const length=points.at(-1).time-points[0].time;
+  const measuredSpan=direct.end-direct.first;
+  if(direct.points.length>=points.length && measuredSpan>=length*.85)return direct;
+  if(measuredSpan>length*2&&direct.points.length>=6)return direct;
+  const min=Math.min(...points.map(p=>p.value)),max=Math.max(...points.map(p=>p.value));
+  const segments=[];
+  for(const [i,p] of points.entries()){
+    p.breakBefore=i>0 && p.time-points[i-1].time>1.75*remote.intervalMs;
+    if(!i||p.breakBefore)segments.push([]);
+    p.x=(p.time-direct.start)/(direct.end-direct.start);
+    p.y=max===min ? .5 : (max-p.value)/(max-min);
+    segments.at(-1).push(p);
   }
-  // A young pool can have much less data than the chosen time range.
-  // Display the true time span, never stretch a handful of seconds into hours.
-  const fit=detail && canFit && (el.dataset.fit==='yes' ||
-    (el.dataset.fit!=='no' && first>start+width*.28 && end-first>=minute && measured>=3));
-  if(fit)start=first;
-  if(candles||fit)for(const p of points)p.x=(p.time-start)/Math.max(end-start,1);
-  const label=ms=>timeLabel(ms,end-start>=23*HOUR,end-start<4*minute);
-  const conflict=!fresh&&comparison(t,now)?.conflict;
-  const sources=[...new Set(points.map(p=>shortSource(p.source)))].join(' + ');
-  const estimated=remote.estimated && (candles||points.some(p=>p.converted));
-  const quiet=!candles && points.some(p=>p.idle);
-  const count=measured+(candles?' × '+(bars.interval/minute)+'m candles':measured===1?' sample':' samples');
-  const name=data.range+' '+(cap?'market cap':'price')+' · '+sources+' · '+count;
-  if(!detail && (!fresh || !previewReady(data,hours))){
-    el.classList.add('summary');
-    el.title=fresh?'Pool activity while price history is sparse':conflict?'Prices disagree':'Quote expired';
-    el.innerHTML=fresh?activity(t):'<span class="muted">'+el.title+'</span>';
+  const first=points[0].time;
+  return {...direct,points,first,min,max,segments,measured:points.length,canFit:first-direct.start>hours*HOUR*.12,
+    partial:segments.length>1||first-direct.start>Math.max(1.75*remote.intervalMs,hours*HOUR*.1)};
+}
+
+function draw(el,t,hours,metric,local,remote,cloud,loading){
+  const now=Date.now(),cap=metric==='cap';
+  const series=displaySeries(t,hours,metric,local,remote,cloud,now);
+  if(!el.classList.contains('large')){
+    if(!series.fresh||!previewReady(series,hours)){
+      el.classList.add('summary');
+      el.innerHTML=series.fresh?activity(t):'<span class="muted">Quote unavailable</span>';
+    }else{
+      el.classList.remove('summary');
+      const {points,min,max,start,end}=series;
+      el.dataset.trend=points.at(-1).value>=points[0].value?'rise':'fall';
+      el.innerHTML='<svg viewBox="0 0 140 44" preserveAspectRatio="none" role="img" aria-label="Price trend"><path class="trace" stroke-width="1.8" stroke="currentColor" fill="none" d="M'+
+        points.map(p=>((p.time-start)/(end-start)*140).toFixed(2)+' '+(3+38*(max-p.value)/(max-min)).toFixed(2)).join(' L')+'"/></svg>';
+    }
     return;
   }
-  if(!detail)el.classList.remove('summary');
-  const id='line'+ ++serial;
-  const w=detail?540:210,h=detail?200:95,pad=detail?10:8;
-  const x=p=>+(pad+p.x*(w-2*pad)).toFixed(2);
-  const lower=candles&&fresh?Math.min(min,t.price):min, upper=candles&&fresh?Math.max(max,t.price):max;
-  const y=value=>+(pad+(upper>lower?(upper-value)/(upper-lower):.5)*(h-2*pad)).toFixed(2);
-  const xy=p=>x(p)+','+y(p.value);
-  const dot=(p,r)=>`<circle cx="${x(p)}" cy="${y(p.value)}" r="${r}" fill="currentColor"/>`;
-  const basis=readout(t,hours,metric,local,remote,now,cloud);
-  const change=basis?.change??(measured>=2?points.at(-1).value-points[0].value:0);
-  const trend=change<0?'fall':change>0?'rise':'steady';
-  el.dataset.trend=trend;
-  let chart=`<svg class="plot" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" ${detail?'tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight Home End"':''} aria-label="${esc(name)}">
-    <defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="${h}">
-    <stop offset="0%" stop-color="currentColor" stop-opacity=".24"/>
-    <stop offset="100%" stop-color="currentColor" stop-opacity=".005"/></linearGradient></defs>`;
-  let gaps=0;
-  if(candles) {
-    const bw=Math.min(16,Math.max(1,(w-2*pad)*bars.interval/(end-start)*.7));
-    if(fresh) chart+=`<path d="M0 ${y(t.price)} H${w}" stroke="currentColor" stroke-dasharray="3 4" opacity=".54"/>`;
-    for(const [i,p] of points.entries()){
-      if(i && p.time-points[i-1].time>gap)gaps++;
-      const up=p.price>=p.open, top=y(Math.max(p.open,p.price)), bottom=y(Math.min(p.open,p.price));
-      const center=x(p), color=up?'var(--up)':'var(--down)';
-      chart+=`<g class="candle" fill="${color}"><path stroke="${color}" d="M${center} ${y(p.high)} V${y(p.low)}"/><rect x="${center-bw/2}" y="${top}" width="${bw}" height="${Math.max(1,bottom-top)}"/></g>`;
-    }
-  }else{
-    const sparse=segments.length>Math.max(2,points.length*.17) || segments.some((s,i)=>
-      i && s[0].time-segments[i-1].at(-1).time>(end-start)*.2);
-    for(const [i,segment] of segments.entries()){
-      const previous=segments[i-1]?.at(-1), next=segment[0];
-      if(previous) {
-        // A guide links samples, never inferred prices. No area fill, no
-        // fabricated bars, no join to a different pool or legacy venue.
-        const sameStream=next.stream===previous.stream && next.source===previous.source;
-        const closeInTime=next.time-previous.time<=Math.max(2*minute,Math.min(width*.55,45*minute));
-        const seam=next.time-previous.time<=Math.max(3*minute,previous.interval*1.8);
-        const samePool=previous.verified && next.verified;
-        if(closeInTime && (sameStream || (samePool||seam) && previous.stream!=='archive' && next.stream!=='archive')){
-          chart+=`<path class="guide" d="M${xy(previous)} L${xy(next)}" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" opacity=".8" fill="none" vector-effect="non-scaling-stroke"/>`;
-          gaps++;
-        }
-      }
-      if(segment.length===1) {
-        if(!fresh || next!==points.at(-1))chart+=dot(next,2.4);
-        continue;
-      }
-      const line='M'+segment.map(xy).join(' L');
-      if(!sparse && segment.length>=3 && segment.at(-1).x-next.x>.05)
-        chart+=`<path class="area" d="${line} L${x(segment.at(-1))},${h} L${x(next)},${h} Z" fill="url(#${id})"/>`;
-      chart+=`<path class="trace" d="${line}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" stroke-width="${detail?2:1.85}"/>`;
-      if(detail && sparse)chart+=segment.map(p=>dot(p,2.1)).join('');
-    }
-  }
-  if(fresh && points.length && positive(cap?t.marketCap:t.price)){
-    const endPoint=candles?{x:1,value:t.price}:points.at(-1);
-    chart+=`<g opacity=".18">${dot(endPoint,7)}</g>${dot(endPoint,3.2)}`;
-  }
-  chart+='</svg>';
-  if(!detail) {
-    el.title=name+' · '+label(first)+' – '+label(end)+(estimated?' · Approximate USD':'');
-    el.innerHTML=chart+`<span class="spark-key">${estimated?'≈ ':''}${data.range} price</span>`;
-    return;
-  }
-  const describe=(base,h)=>!base?'No reliable '+(cap?'cap':'price')+' change for '+rangeLabel(h):
-    base.time==null?rangeLabel(h)+' change from '+base.source:
-    'Change since '+timeLabel(base.time,h===24,true)+' · '+base.source;
+  const bars=candleSeries(t,hours,cap?[]:remote,now);
+  bars.estimated=remote.estimated;
+  bars.source=remote.source;
+  if(remote.lastTrade&&remote.lastTrade.time<=series.end&&remote.pairAddress===t.pairAddress)bars.lastTrade=remote.lastTrade;
+  // A volume histogram must always come from the same series as its chart.
+  if(remote.estimated&&!series.points[0]?.converted && el.dataset.style!=='candles')bars.hideVolume=true;
   for(const button of el.closest('.details')?.querySelectorAll('button[data-hours]')||[]){
-    const h=+button.dataset.hours, result=h===hours?basis:readout(t,h,metric,local,remote,now,cloud);
+    const h=+button.dataset.hours, basis=readout(t,h,metric,local,remote,now,cloud);
     const span=button.querySelector('span');
-    if(span)span.outerHTML=percent(result?.change);
-    button.title=describe(result,h);
+    if(span)span.outerHTML=percent(basis?.change);
+    button.title=basis?rangeLabel(h)+' change · '+basis.source:'No reliable comparison for this period';
   }
-  const stamps=[0,.5,1].map(k=>'<span>'+label(start+k*(end-start))+'</span>').join('');
-  const insufficient=points.length<2;
-  const sparse=measured>1 && end-first<Math.min(2*minute,width*.2);
-  const partial=measured>1 && (first-start>Math.max(width*.1,minute) || end-points.at(-1).time>gap);
-  const status=conflict?'Conflicting quote excluded':!fresh?'Current quote unavailable':
-    loading?'Loading history…':insufficient?'Waiting for history':fit?'Fitted range':partial?'Partial range':'';
-  const note=estimated?remote.source:'';
-  const explanation=[note,quiet?'Quiet intervals carry the last traded close. They are excluded from the sample count.':'',points.some(p=>p.stream==='archive')?'Earlier samples have an unknown pool':'',
-    candles?'Only completed bars are shown. The dotted line shows the latest quote.':
-    gaps?'Dashed lines connect observations across gaps.':'',describe(basis,hours)].filter(Boolean).join(' · ');
-  const info=[sources,count,quiet?'No-trade intervals shown flat':'',estimated?(remote.source.includes('Kraken')?'≈ USD · Kraken closes':'≈ USD · current rate'):'',!candles&&gaps?'Dashed gaps':'',status].filter(Boolean).join(' · ');
-  const mode=bars?`<div class="plot-mode"><button data-chart="line" aria-pressed="${!candles}">Line</button><button data-chart="candles" aria-pressed="${!!candles}" ${bars.points.length<2?'disabled title="Needs two completed market candles in this window"':''}>Candles</button></div>`:'';
-  const old=el.querySelector('.plot'), active=el.ownerDocument.activeElement;
-  const inspected=Number(old?.dataset.inspectedTime ?? el.dataset.inspectedTime);
-  const focus=old&&active===old?'.plot':el.contains(active)&&active?.matches('.fit-chart')?'.fit-chart':
-    el.contains(active)&&active?.matches('[data-chart]')?'[data-chart="'+active.dataset.chart+'"]':null;
-  delete el.dataset.inspectedTime;
-  const summary=insufficient?(cap?'Market cap':'Price')+' · '+data.range:
-    (candles?'Candle range':cap?'Cap range':'Price range')+' · '+data.range;
-  const fallback=loading?'Loading '+data.range+' history…':cap?'No earlier market cap in this window':'No earlier quote in this window';
-  const noHistory=!candles && (insufficient || sparse && !fit);
-  const scale=noHistory?'':axisLabels(lower,upper,cap);
-  const activeBar=candles && fresh?`<span class="live-rule">Latest ${price(t.price)}</span>`:'';
-  el.innerHTML=`<div class="plot-tools"><div class="bounds">${summary}${activeBar}</div>
-    ${canFit?'<button type="button" class="fit-chart">'+(fit?'Full '+data.range:'Fit data')+'</button>':''}${mode}</div>
-    <div class="chart-frame"><div class="chart-surface${noHistory?' waiting-data':''}">${chart}
-      ${noHistory?`<div class="history-message">${sparse&&!loading?'Only a few recent samples':fallback}</div>`:''}
-      <div class="axis">${stamps}</div></div>${scale}</div>
-    <div class="source" title="${esc(explanation)}">${esc(info)}</div>
-    <span hidden class="cross"></span><span hidden class="cursor-dot"></span><output hidden></output>`;
   const redraw=()=>draw(el,t,hours,metric,local,remote,cloud,loading);
-  const zoom=el.querySelector('.fit-chart');
-  if(zoom)zoom.onclick=()=>{
-    el.dataset.fit=fit?'no':'yes';
-    redraw();
-  };
-  for(const b of el.querySelectorAll('[data-chart]')) b.onclick=()=>{
-    el.dataset.style=b.dataset.chart;
-    redraw();
-  };
-  const graph=el.querySelector('.plot'), tag=el.querySelector('output'),cross=el.querySelector('.cross'), marker=el.querySelector('.cursor-dot');
-  let index=points.length-1, keyboard=false;
-  function showAt(at,point){
-    const rect=graph.getBoundingClientRect();
-    const hit=point||nearest(points,at,gap);
-    if(!hit)return;
-    const stamp=ms=>timeLabel(ms,hours===24,true);
-    index=points.indexOf(hit);
-    graph.dataset.inspectedTime=String(hit.time);
-    const approx=estimated && (candles||hit.converted)?'≈ ':'';
-    tag.textContent=candles?
-      stamp(hit.time)+' · '+approx+'O '+price(hit.open)+' · H '+price(hit.high)+' · L '+price(hit.low)+' · C '+price(hit.price)+(hit.volume!=null?' · Vol '+money(hit.volume):''):
-      stamp(hit.time)+' · '+approx+(cap?'$'+hit.value.toLocaleString('en-US',{maximumFractionDigits:2}):price(hit.value))+' · '+hit.source+(hit.idle?' · No trades, prior close':'');
-    tag.hidden=false;cross.hidden=false;marker.hidden=false;
-    const left=x(hit)*rect.width/w;
-    const top=rect.top-el.getBoundingClientRect().top;
-    cross.style.top=top+'px';
-    cross.style.height=rect.height+'px';
-    tag.style.left=Math.max(0,Math.min(rect.width-tag.offsetWidth,left-tag.offsetWidth/2))+'px';
-    cross.style.left=marker.style.left=left+'px';
-    const offset=rect.height*y(hit.value)/h;
-    marker.style.top=top+offset+'px';
-    tag.style.top=(top+(offset<rect.height/2?rect.height-tag.offsetHeight-4:3))+'px';
-  }
-  function move(ev){
-    if(!points.length)return;
-    const rect=graph.getBoundingClientRect();
-    if(!rect.width)return;
-    keyboard=false;
-    const ratio=Math.max(0,Math.min(1,((ev.clientX-rect.left)/rect.width*w-pad)/(w-2*pad)));
-    showAt(start+(end-start)*ratio);
-  }
-  function hide(){
-    tag.hidden=true;cross.hidden=true;marker.hidden=true;
-    delete graph.dataset.inspectedTime;
-    keyboard=false;
-  }
-  graph.onpointerdown=graph.onpointermove=move;
-  graph.onkeydown=e=>{
-    if(!points.length||!['Home','End','ArrowLeft','ArrowRight'].includes(e.key))return;
-    e.preventDefault();
-    keyboard=true;
-    index=e.key==='Home'?0:e.key==='End'?points.length-1:Math.min(points.length-1,Math.max(0,index+(e.key==='ArrowLeft'?-1:1)));
-    showAt(points[index].time,points[index]);
-  };
-  graph.onpointerleave=()=>{if(!keyboard)hide();};
-  graph.onblur=hide;
-  if(focus){
-    const target=el.querySelector(focus);
-    (target&&!target.disabled?target:graph).focus({preventScroll:true});
-  }
-  if(inspected>=start && inspected<=end && points.length) {
-    keyboard=focus==='.plot'||!old;
-    showAt(inspected);
-  }
+  renderChart(el,{series,bars,metric,hours,id:++serial,loading,conflict:comparison(t,now)?.conflict,
+    tag:series.fresh?'Sampled '+timeLabel(quoteTime(t),false,true):'',redraw});
 }
 
 export async function plot(el,t,hours=6,metric='price'){
-  const key=t.id+':'+t.pairAddress+':'+t.dex+':'+(hours>6?'day':'minute');
+  const key=t.id+':'+t.pairAddress+':'+t.dex+':'+(hours<1?'seconds':hours>6?'day':'minute');
   const chartId=String(++serial);
   el.dataset.request=chartId;
   const local=localQuotes(t);
@@ -488,7 +332,8 @@ export async function plot(el,t,hours=6,metric='price'){
   let fetchBars=detail && metric==='price' && due(key), fetchCloud=due(cloudKey);
   const paint=()=>{
     if(!active())return;
-    const remote=metric==='price' && valid(key,5*minute) || [];
+    const cachedBars=valid(key,5*minute);
+    const remote=metric==='price' && (cachedBars || (hours<1 && valid(key.replace(/:seconds$/,':minute'),5*minute))) || [];
     draw(el,t,hours,metric,local,remote,valid(cloudKey,5*minute)||[],fetchBars||fetchCloud);
   };
   paint();
@@ -496,7 +341,7 @@ export async function plot(el,t,hours=6,metric='price'){
   if(fetchBars)work.push(cached(key,async()=>{
     const bars=await fetchHistory(t,{hours});
     return bars.solRate?historicalSol(bars).catch(()=>bars):bars;
-  },minute).then(()=>{fetchBars=false;paint();}));
+  },hours<1?15_000:minute).then(()=>{fetchBars=false;paint();}));
   if(fetchCloud)work.push(cached(cloudKey,()=>archive(t.id),90_000).then(()=>{fetchCloud=false;paint();}));
   await Promise.all(work);
 }

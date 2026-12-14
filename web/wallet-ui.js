@@ -78,8 +78,8 @@ function walletRow(w) {
   return `<div class="wr-person ${inspecting === w.address ? 'selected' : ''}">
     <button data-wr-wallet="${w.address}" title="View ${w.address}">
       ${fingerprint(w.address)}
-      <span>${short(w.address)}<small class="${color(w.classification)}">${label(w.classification)}</small></span>
-      <span>${net(w.netSol)}<small>${n === 1 ? '1 trade' : fmt(n) + ' trades'}</small></span>
+      <span><span class="wr-key">${short(w.address)}</span><small class="${color(w.classification)}">${label(w.classification)}</small></span>
+      <span><span class="wr-amount">${net(w.netSol)}</span><small>${n === 1 ? '1 trade' : fmt(n) + ' trades'}</small></span>
     </button>${follow(w.address)}</div>`;
 }
 
@@ -101,7 +101,7 @@ function tapeRow(t, byMint, now) {
     <small>${ago(t.time, now)}</small></time>`;
   return `<div class="wr-print">
     ${timestamp}
-    <button data-wr-wallet="${t.address}" title="View ${t.address}">${short(t.address)}
+    <button data-wr-wallet="${t.address}" title="View ${t.address}"><span class="wr-key">${short(t.address)}</span>
       <small class="${t.creator ? 'warn' : color(t.classification)}">${t.creator ? 'Creator' : label(t.classification)}</small>
     </button>
     <div class="wr-action"><span class="wr-side ${buy ? 'up' : 'negative'}">${buy ? 'Buy' : 'Sell'}</span>
@@ -228,10 +228,9 @@ function paint() {
   set('caption', profileTrades ? 'Latest records' : creator ? '20 min sample' : '1h sample');
   set('wallet-count', loaded || ranked.length ? fmt(ranked.length) : '');
   set('context', (profileTrades ? 'Wallet records' : 'Partial sample') +
-    (loaded && (!stale || prints.length) ? ' · ' + fmt(prints.length) + (prints.length === 1 ? ' trade' : ' trades') : '') +
-    (prints.length ? ' · Latest ' + ago(prints[0].time, now) : '') +
-    ' · Local time' + (prints.some(t => t.entryCap != null || t.usd != null && t.usdEstimated !== false)
-      ? ' · ≈ uses the sampled SOL exchange rate' : ''));
+    (prints.length ? ' · Latest trade ' + ago(prints[0].time, now) : '') +
+    (prints.some(t => t.entryCap != null || t.usd != null && t.usdEstimated !== false)
+      ? ' · ≈ uses the sampled SOL rate' : ''));
   const noWallets = scope === 'following' ? 'Star a wallet or look up an address to follow it here.' :
     !loaded && waiting ? 'Loading public wallet records…' :
     !loaded || stale ? 'Wallet sample unavailable.' : 'No wallets match this filter in the current sample.';
@@ -364,10 +363,11 @@ export function renderWallets(options) {
   page.className = 'wallet-radar';
   page.innerHTML = `
     <div class="wr-top"><form class="wr-lookup">
-      <label>${network('solana')}<input aria-label="Solana wallet address" spellcheck="false"
-        autocomplete="off" autocapitalize="off" placeholder="Paste a public Solana wallet address" required></label>
+      <label for="wr-query" class="wr-field-title">Wallet lookup</label>
+      <div class="wr-field">${network('solana')}<input id="wr-query" aria-label="Solana wallet address" spellcheck="false"
+        autocomplete="off" autocapitalize="off" placeholder="Public Solana address" required></div>
       <button class="btn primary" type="submit">${icon('search', 16)}Look up</button>
-    </form><div class="wr-summary"></div></div>
+    </form><div role="group" aria-label="Filtered sample" class="wr-summary"></div></div>
     <div class="wr-selection"></div>
     <div class="wr-toolbar"><div class="wr-scopes" role="group" aria-label="Wallet class"></div>
       <button class="btn wr-back" data-wr-close>← Back to wallets</button>
@@ -393,10 +393,12 @@ export function renderWallets(options) {
         <div class="wr-prints"></div><div class="wr-more-prints"></div>
       </section>
     </div>
-    <p class="wr-note"><a href="https://pumpdata.fun" target="_blank" rel="noreferrer">pumpdata.fun ${icon('outward', 13)}</a>
+    <details class="wr-note"><summary>What the sample includes</summary>
+      <p><a href="https://pumpdata.fun" target="_blank" rel="noreferrer">pumpdata.fun ${icon('outward', 13)}</a>
       samples Pump.fun and PumpSwap trades of $1,000 or more, plus smaller trades from tracked wallets.
-      Creator sales show a separate 20-minute sample from $100. Early buys occurred at an estimated cap up to $100K.
-      Historical net SOL excludes unsold inventory. Wallet classifications can be incomplete and cannot predict future returns.</p>`;
+      Creator sales use a separate 20-minute sample starting at $100. Early buys occurred at an estimated market cap up to $100K.</p>
+      <p>Lifetime net SOL excludes unsold holdings. Wallet classifications can be incomplete and cannot predict future returns.</p>
+    </details>`;
   document.getElementById('results').replaceChildren(page);
   const input = page.querySelector('input');
   input.value = query;

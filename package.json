@@ -1,9 +1,10 @@
 {
   "name": "capflare",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "type": "module",
   "private": true,
   "scripts": {
+    "build": "node scripts/build-pages.mjs",
     "start": "node serve.mjs",
     "test": "node --test tests/*.test.mjs"
   }

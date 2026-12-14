@@ -51,19 +51,20 @@ function card(t,entry,{identity,star}){
   const age=entry?esc(ageText(Math.max(0,Date.now()-entry.start))):'';
   const demand=s.trades==null?'No trade counts':fmt(t.buys.m5,0)+' buys · '+fmt(t.sells.m5,0)+' sells';
   const reason=s.eligible?s.reasons.slice(0,2).join(' · '):s.disqualifiers.slice(1,3).join(' · ');
-  return `<article class="setup-card">
+  return `<article class="setup-card" aria-label="${esc(t.symbol)} · ${esc(labelStage(s.stage))}">
     <div class="set-head">${star(t)}<button data-open="${id}">${identity(t,true)}</button>
-      ${label(s)}<span class="evidence">Evidence <b>${s.score}<small>/100</small></b></span></div>
-    <button class="set-market" data-open="${id}">
-      ${metric('Price · 5m',price(t.price),percent(t.change.m5))}
+      ${label(s)}<span class="evidence" title="This score measures activity. It cannot predict the chance of a gain."><span>Evidence <b>${s.score}<small>/100</small></b></span>
+        <span class="evidence-track" aria-hidden="true"><i style="width:${s.score}%"></i></span></span></div>
+    <button class="set-market" data-open="${id}" title="View ${esc(t.symbol)} market details">
+      ${metric('Price',price(t.price),percent(t.change.m5)+' · 5m')}
       ${metric('Market cap',money(t.marketCap),money(t.liquidity)+' liquidity')}
       ${metric('Volume pace',factor(s.volumeRatio),money(t.volume.m5)+' in 5m')}
       ${metric('Buy share · 5m',val(s.buyPct),demand)}
       ${range(s)}
     </button>
-    <div class="set-foot"><div><span>${esc(observation(s))}</span>
+    <div class="set-foot"><div class="set-observation"><span>${esc(observation(s))}</span>
     ${entry?`<small>Early at ${price(entry.price)} · ${age} ago · ${percent((t.price/entry.price-1)*100)} since</small>`:reason?'<small>'+esc(reason)+'</small>':''}</div>
-    <div class="set-buttons"><button class="btn" data-open="${id}">Chart ${icon('trend',15)}</button><button class="btn" data-levels="${id}">${icon('bell',15)} Price alert</button>
+    <div class="set-buttons"><button class="btn" data-open="${id}" aria-label="View ${esc(t.symbol)} chart">${icon('trend',15)} Chart</button><button class="btn" data-levels="${id}" aria-label="Set price alert for ${esc(t.symbol)}">${icon('bell',15)} Price alert</button>
     ${phantomTokenLink(t)}</div></div>
   </article>`;
 }
@@ -93,17 +94,17 @@ export function setupPage({tokens,entries,filters,limit,more,empty,...tools}){
   const log=new Map();
   for(const e of entries)if(!log.has(e.id))log.set(e.id,e);
   const controls=`<div class="set-intro">
-    <div><strong>${early.length} early · ${building.length} building</strong><p>Looking for rising demand while price is still contained. Scanning $10K–$1M market caps.</p></div>
+    <div class="setup-overview">${icon('pulse',21)}<div><strong>${early.length} early · ${building.length} building</strong><p>Rising demand within a narrow price range · $10K–$1M market cap</p></div></div>
     <div class="set-buttons"><button class="btn" data-do="setupHistory">${icon('history',15)} Track record</button>
     <button class="btn" data-do="setupAlerts">${icon('bell',15)} Setup alerts</button></div></div>`;
   const results=`<div class="set-filters">
-    <div class="tabs">${tabs.map(([k,v])=>`<button class="tab" data-setup-tab="${k}" aria-pressed="${filters.tab===k}">${v} <span class="counter">${groups[k].length}</span></button>`).join('')}</div>
-    <div class="set-toggles">${options.map(([k,v])=>`<button data-setup-flag="${k}" aria-pressed="${!!filters[k]}" ${k==='tight'?'title="Prior range at most 12%"':''}>${v}</button>`).join('')}
+    <div role="group" aria-label="Setup stage" class="tabs">${tabs.map(([k,v])=>`<button class="tab" data-setup-tab="${k}" aria-pressed="${filters.tab===k}">${v} <span class="counter">${groups[k].length}</span></button>`).join('')}</div>
+    <div role="group" aria-label="Setup filters" class="set-toggles">${options.map(([k,v])=>`<button data-setup-flag="${k}" aria-pressed="${!!filters[k]}" ${k==='tight'?'title="Prior range at most 12%"':''}>${filters[k]?icon('check',13):''}${v}</button>`).join('')}
     <select id="setup-order" aria-label="Sort setups">${[['evidence','Evidence'],['pace','Volume pace'],['buys','Buy share'],['cap','Smallest cap'],['liquidity','Liquidity']].map(([k,v])=>`<option value="${k}" ${filters.order===k?'selected':''}>${v}</option>`).join('')}</select>
     </div>
     </div>
     <p class="set-summary">${filters.tab==='excluded'?'These tokens failed one or more early checks.':early.length===0?'No token meets all the Early checks right now. Building means the evidence is incomplete.':'Early requires accelerating volume, buying pressure, growth and at least 60 evidence points.'}
-      Scores measure activity, not odds. <button data-do="method">See criteria</button></p>
+      <button data-do="method">Scoring criteria ${icon('right',13)}</button></p>
     ${list.length?`<div class="setup-list">${list.slice(0,limit).map(t=>card(t,log.get(t.id),tools)).join('')}</div>${more(list.length)}`:
       empty('pulse',!fresh.length?'Waiting for fresh quotes':'No matches right now',fresh.length && fresh.length!==live.length?'Try clearing your filters to see more tokens.':'This list updates with every scan.',
         '<button class="btn" data-do="resetSetups">Show all candidates</button>')}`;

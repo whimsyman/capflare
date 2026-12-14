@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {detectBuild,downloadOptions,downloadURLs} from '../web/downloads.js';
 
 const mac={
@@ -57,7 +58,13 @@ test('Windows and Linux recommendations distinguish supported desktop architectu
 });
 
 test('every dialog offers each release file once and only promotes a known build',()=>{
-  const base='https://github.com/whimsyman/capflare/releases/download/v2.3.0/';
+  const manifest=file=>JSON.parse(readFileSync(new URL('../'+file,import.meta.url),'utf8'));
+  const {version}=manifest('desktop/package.json');
+  const lock=manifest('desktop/package-lock.json');
+  assert.equal(lock.version,version);
+  assert.equal(lock.packages[''].version,version);
+  assert.equal(manifest('package.json').version,version);
+  const base=`https://github.com/whimsyman/capflare/releases/download/v${version}/`;
   const files=['Capflare-macOS-arm64.dmg','Capflare-macOS-x64.dmg','Capflare-macOS-universal.dmg',
     'Capflare-Linux-arm64.AppImage','Capflare-Linux-x86_64.AppImage','Capflare-Windows-x64.exe','SHA256SUMS.txt'];
   for(const id of [...Object.keys(downloadURLs),null,'__proto__','<script>alert(1)</script>']){
@@ -66,7 +73,7 @@ test('every dialog offers each release file once and only promotes a known build
     assert.deepEqual([...links].sort(),files.map(file=>base+file).sort());
     assert.doesNotMatch(html,/<script|__proto__/);
     assert.match(html,/not been notarized/);
-    assert.match(html,/SHA-256 checksums/);
+    assert.ok(html.includes(`Version ${version} · SHA-256 checksums`));
     assert.equal((html.match(/rel="noopener noreferrer"/g)||[]).length,files.length);
     const known=Object.hasOwn(downloadURLs,id);
     assert.equal((html.match(/btn primary/g)||[]).length,known?1:0);

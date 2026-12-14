@@ -311,3 +311,77 @@ test('explicit quiet intervals are separate from traded closes and inactive malf
   assert.deepEqual(points.map(p=>p.price),[1,2])
   assert.deepEqual(points.idle,[{time:end-4*minute,price:1},{time:end-3*minute,price:1}])
 })
+
+const trade = (id, time, price, extra = {}) => ({
+  type: 'trade', id: 'solana_' + id,
+  attributes: {
+    block_timestamp: new Date(time).toISOString(), from_token_address: address,
+    to_token_address: 'SOL', price_from_in_usd: String(price), price_to_in_usd: '88',
+    volume_in_usd: '3.5', ...extra,
+  },
+})
+
+test('5m swap candles use the requested side, closed buckets and unique valid trades', async t => {
+  const { fetchHistory } = await api(t)
+  const a = trade('a', end - 16000, 2)
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ok({ data: [
+    trade('future', end + minute, 100),
+    trade('wrong', end - 1000, 99, { from_token_address: 'other' }),
+    trade('bad', end - 1000, 99, { is_anomalous: true }),
+    trade('pool', end - 1000, 99, { pool_address: 'other' }),
+    { ...trade('chain', end - 1000, 99), id: 'eth_123' },
+    trade('b', end - 2000, 90, { from_token_address: 'SOL', to_token_address: address, price_to_in_usd: '7' }),
+    a, a, trade('high', end - 17000, 8), trade('open', end - 19000, 4),
+  ] }))
+  const bars = await fetchHistory(token, { hours: 1/12 })
+  assert.equal(new URL(fetch.mock.calls[0].arguments[0]).pathname, '/api/v2/networks/solana/pools/' + pairAddress + '/trades')
+  assert.equal(bars.intervalMs, 5000)
+  assert.equal(bars.pairAddress, pairAddress)
+  assert.deepEqual([...bars], [
+    { time: end - 15000, price: 2, open: 4, low: 2, high: 8, volume: 10.5 },
+    { time: end, price: 7, open: 7, low: 7, high: 7, volume: 3.5 },
+  ])
+  assert.equal(await fetchHistory(token, { hours: 1/12 }), bars)
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test('a quiet pool keeps the dated last swap separate from the empty 5m window', async t => {
+  const { fetchHistory } = await api(t)
+  const time = end - 17 * minute
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ok({ data: [trade('single', time, 3)] }))
+  const bars = await fetchHistory({ ...token, dex: 'pumpswap' }, { hours: 1/12 })
+  assert.equal(bars.length, 0)
+  assert.deepEqual(bars.lastTrade, { time, price: 3 })
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test('one active minute survives and covers a truncated pool trades page', async t => {
+  const { fetchHistory } = await api(t)
+  const fetch = t.mock.method(globalThis, 'fetch', async url => ok(url.endsWith('/trades') ?
+    { data: Array.from({ length: 300 }, (_, i) => trade(i, end - 1000 - i, 3)) } :
+    { meta: { base: { address } }, data: { attributes: { ohlcv_list: [candle((end - minute) / 1000, 1)] } } }))
+  const hourly = await fetchHistory(token, { hours: 1 })
+  const short = await fetchHistory(token, { hours: 1/12 })
+  assert.equal(hourly.length, 1)
+  assert.equal(short.intervalMs, minute)
+  assert.deepEqual([...short], [...hourly])
+  assert.equal(short.lastTrade.price, 3)
+  assert.equal(hourly.lastTrade, undefined)
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('5m backup groups real one-second token bars with visible currency approximation', async t => {
+  const { fetchHistory } = await api(t)
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('geckoterminal')) return new Response(null, { status: 429 })
+    const res = new URL(url).searchParams.get('res')
+    return ok({ ...backup(address), res, candles: [
+      [...candle(end - 5000, 1), 3], [...candle(end - 1000, 2), 4],
+    ] })
+  })
+  const bars = await fetchHistory({ ...token, dex: 'pumpswap' }, { hours: 1/12 })
+  assert.equal(bars.intervalMs, 5000)
+  assert.equal(bars.estimated, true)
+  assert.match(bars.source, /token trades/)
+  assert.deepEqual([...bars], [{ time: end, open: 50, low: 25, high: 100, price: 100, volume: 7 }])
+})

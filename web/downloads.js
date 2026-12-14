@@ -1,6 +1,7 @@
 import {icon} from './ui.js';
 
-const release='https://github.com/whimsyman/capflare/releases/download/v2.3.0/';
+const version='3.0.0';
+const release=`https://github.com/whimsyman/capflare/releases/download/v${version}/`;
 const builds=[
   ['mac-arm64','Mac · Apple silicon','Capflare-macOS-arm64.dmg'],
   ['mac-x64','Mac · Intel','Capflare-macOS-x64.dmg'],
@@ -72,5 +73,5 @@ export function downloadOptions(recommended) {
     <div class="download-list">${builds.filter(row=>row!==pick).map(row=>link(row)).join('')}</div>
     <p>On a Mac, check Apple menu → About This Mac. Universal works on both Apple silicon and Intel. Open the DMG and drag Capflare to Applications.</p>
     <p>Mac builds are ad hoc signed and have not been notarized by Apple. Windows builds are unsigned. Linux builds use AppImage.</p>
-    <a class="btn full" href="${release}SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Version 2.3.0 · SHA-256 checksums ${icon('outward',15)}</a>`;
+    <a class="btn full" href="${release}SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Version ${version} · SHA-256 checksums ${icon('outward',15)}</a>`;
 }

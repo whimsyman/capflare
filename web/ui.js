@@ -1,4 +1,11 @@
 const paths = {
+  fit:'<path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/>',
+  candles:'<path d="M7 2v5m0 9v5M17 3v2m0 8v9"/><rect x="4" y="7" width="6" height="9" rx="1"/><rect x="14" y="5" width="6" height="8" rx="1"/>',
+  chart:'<path d="M4 3v17h17M7 14l4-5 4 3 6-8"/>',
+  eye:'<path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+
   wallet:'<path d="M20 7H5a2 2 0 0 1-.5-4H18v4M3 5v14a2 2 0 0 0 2 2h15V7M21 12h-5a2 2 0 0 0 0 4h5z"/>',
   shield:'<path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM12 7v5m0 3v.1"/>',
   search:'<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',

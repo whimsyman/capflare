@@ -1,6 +1,6 @@
-# Capflare 2.3
+# Capflare 3.0
 
-[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Desktop builds and SHA-256 checksums](https://github.com/whimsyman/capflare/releases/tag/v2.3.0)
+[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Desktop builds and SHA-256 checksums](https://github.com/whimsyman/capflare/releases/tag/v3.0.0)
 
 Capflare watches small crypto markets for unusually broad buying, increasing volume and changes in liquidity. The website and desktop scanner work without a login. Connecting a wallet is optional.
 
@@ -39,9 +39,16 @@ The [screening rules](web/setups.js) score buy demand (25), volume pace (20), pa
 1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The default range is $10K–$3M with $3K or more in liquidity.
 2. Compare **Early** with **Momentum**. Early gives weight to growth in participation and liquidity, unusual volume and buy pressure while the price can still be flat. Momentum rewards strength already visible in the price. Both scores are rule-based rankings. Neither is a probability.
 3. Open a token to inspect the [score components](web/flow.js), risk deductions, trading activity, chain and address. Risk checks include thin or falling liquidity, concentrated holdings, authority settings, suspicious turnover, a lack of sells, sampled developer sales and closely timed wallet activity where data is available.
-4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Dashed guides connect recorded prices across short gaps. Blank breaks separate longer gaps and unverified sources. A confirmed no-trade interval carries the last close and adds no trade, candle or measured sample. Price changes prefer the quoted market’s reported figure and fall back to comparable observations. Archive points with unknown pools appear separately and do not establish changes. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. Only real closes and recorded quotes can establish a change.
+4. Select a highlight or a row’s chart icon to change the scanner chart. Open a row for a larger chart, pool activity and risk checks. Use **5m**, **1h**, **6h** or **24h** to change the period. The chart fits the available history. Move the pointer, touch the plot or use the arrow keys to inspect a recorded value. Zoom with + and −, then move through time with the arrows or reset the zoom.
 5. Search by name or paste a full Solana or EVM token contract for a direct pool lookup. Star a token to keep tracking it. Use the bell for early signals, breakouts or both. A saved token can also trigger a danger warning. **Setups → Setup alerts** selects the Early rule and uses your chosen scanner or watchlist scope. The first scan sets a baseline and repeat alerts for the same token and stage are limited to one per hour.
 6. **Set a price alert** creates a one-time crossing alert above or below the current USD price. It checks consecutive observations from the same pool and source. After a restart or a gap over two minutes, it starts a new baseline. Manage these alerts from the bell. System notifications require opt-in.
+
+### Reading a chart
+
+- **Line** plots recorded closes and quotes. A dashed guide spans an interval with missing data. The cursor snaps to a recorded time. A confirmed quiet interval can carry a prior close without creating a new trade. The color follows the visible price move. Provider changes next to the period buttons may cover a longer window when the chart says “Partial range”.
+- **Candles** needs at least two completed bars. The five-minute view groups swaps from the selected pool into five-second bars. Busy pools can exhaust the public trade history, in which case completed minute bars can give a longer view. When available, volume below the plot uses the same data. The final candle can predate the current quote.
+- **Market cap** uses reported caps for the same pool and provider. A change requires a baseline within 65 seconds of the five-minute boundary or two minutes of a longer boundary. Price history alone cannot establish an earlier market cap.
+- **≈ USD** indicates a converted trade series. It appears separately from the current USD quote. Unverified archive points and quotes from other pools are excluded from the chart. No trading activity, limited history or provider rate limits can leave a period with too few samples.
 
 | Stage | Meaning |
 | --- | --- |
@@ -80,7 +87,7 @@ A separate forward model records qualifying tokens including quiet ones and eval
 
 [DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles priced in SOL. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools. [Kraken](https://docs.kraken.com/api-reference/market-data/get-ohlc-data) supplies completed BTC, ETH and SOL benchmarks and historical SOL/USD rates matched to the close of each fallback bar. If rates are incomplete, the entire series uses one provider conversion rate. Converted bars carry an ≈ USD label and stay out of forecasts and return baselines. The benchmarks expire after ten minutes.
 
-The collector records reliable Phantom directory quotes and other markets above $1,000 cap every three minutes with their source and pool when known. Older observations lack this information and expire as the archive rolls forward. Highlight cards reuse the archive and recent chart data, showing one-hour activity or price when history is sparse. Only open charts request additional candles from the browser.
+The collector records reliable Phantom directory quotes and other markets above $1,000 cap every three minutes with their source and pool when known. Older observations lack this information and expire as the archive rolls forward. The scanner chart and token detail view share a history cache. Only visible charts request additional candles from the browser.
 
 The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Alert settings, watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
 
@@ -91,8 +98,12 @@ Use Node.js 24. The website has no build dependencies.
 ```sh
 node serve.mjs
 # Open http://127.0.0.1:4173
+node scripts/build-pages.mjs
+node scripts/build-pages.mjs --check
 node --test tests/*.test.mjs desktop/*.test.cjs
 ```
+
+After editing the web source, run the release generator above before tests or packaging. Commit the updated web/index.html, web/style.css and web/release.json. The versioned asset URLs and import map keep modules and styles on one build. The desktop app reads the matching import map hash from the manifest. A published web session can offer a reload when a new build arrives.
 
 Run the appropriate packaging command from the desktop directory. The macOS build requires a Mac.
 

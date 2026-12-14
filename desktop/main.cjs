@@ -5,6 +5,9 @@ const { pathToFileURL } = require('node:url')
 
 const origin = 'capflare://app'
 const site = path.join(__dirname, app.isPackaged ? 'web' : '../web')
+// The renderer's inline import map is generated alongside this CSP hash.
+const { importMapHash } = require(path.join(site, 'release.json'))
+if (!/^sha256-[A-Za-z0-9+/]{43}=$/.test(importMapHash)) throw new Error('Invalid web release manifest')
 const externalHosts = new Set([
   'dexscreener.com', 'geckoterminal.com', 'www.geckoterminal.com', 'capflare.justloofy.dev',
   'phantom.com', 'www.coingecko.com', 'jup.ag', 'pumpdata.fun'
@@ -69,7 +72,7 @@ function launch() {
     done({ responseHeaders: {
       ...details.responseHeaders,
       'Content-Security-Policy': [
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; " +
+        `default-src 'none'; script-src 'self' '${importMapHash}'; style-src 'self' 'unsafe-inline'; font-src 'self'; ` +
         "img-src 'self' data: https:; connect-src 'self' https:; " +
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
       ]
@@ -80,7 +83,7 @@ function launch() {
     width: 1450, height: 940, minWidth: 760, minHeight: 520,
     title: 'Capflare',
     autoHideMenuBar: true,
-    backgroundColor: '#0b0d10',
+    backgroundColor: '#0a0e17',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
