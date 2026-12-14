@@ -55,7 +55,7 @@ function observed(report,log,now) {
       </div><p>${num(s.winners)} closed higher and ${num(s.settled-s.winners)} closed flat or lower. Milestones use all ${num(s.mature)} elapsed windows, including missed closes. A signal can reach several.</p>` :
       `<div class="lab-pending">${icon('clock',17)}<div><strong>${first?(cloud&&report.signals.length<s.count?'A 24h window ends ':'Next 24h window ends ')+stamp(first):pending?'Waiting for closing prices':'Waiting for qualifying signals'}</strong>
         <p>As windows close, see how often prices hit 2×, 5×, 10× or 100×, fall by half, or reach a $1M market cap.</p></div></div>`}
-    <p>Up to 14 days of signals. Returns use observed prices before costs. Scans can miss highs and lows.${!cloud?' Keep Capflare open to collect local results.':''}</p>
+    <p>Up to 14 days of signals. The 24h close uses the first fresh quote within five minutes after the 24h mark. The median excludes missed closes. Returns are before costs. Scans can miss highs and lows.${!cloud?' Keep Capflare open to collect local results.':''}</p>
   </section>`
 }
 
@@ -88,21 +88,23 @@ function validation(report,localModel,now) {
   const stale=now-model.trainedAt>36*3600000
   const status=stale?'Evaluation expired':model.ready?'Checks passed':s.days<30?'Collecting outcomes':'Estimates withheld'
   const evaluated=Number.isFinite(s.brier)
-  const total=remote ? report.observations : s.sampled
+  // The collector refreshes between evaluations. Keep all validation counts
+  // on one snapshot so the entry count reconciles with the outcomes below.
+  const collection=remote ? ' The cloud collector has logged '+num(report.observations)+' entries since '+stamp(report.started)+'.' : ''
   return `<section class="lab-card lab-wide">
     <div class="lab-head"><h2>Forecast validation</h2><span class="${model.ready&&!stale?'up':''}">${status}</span></div>
     <p>Can a token double after 24 hours with a modeled 1% cost on each side? This test includes eligible tokens even when they never triggered a signal.</p>
     <div class="lab-progress">
-      <div><strong>${num(s.days)} days measured · 30 required</strong><span>${remote?'Cloud':'Local'} · ${num(total)} entries</span></div>
+      <div><strong>${num(s.days)} days measured · 30 required</strong><span>${num(s.sampled)} entries at evaluation</span></div>
       <div class="lab-track" role="progressbar" aria-label="Minimum observation days" aria-valuemin="0" aria-valuemax="30" aria-valuenow="${Math.min(30,s.days)}"><i style="width:${clamp(s.days/30*100)}%"></i></div>
     </div>
     <div class="lab-values ${s.days>=30?'lab-validation':''}">
-      ${metric('In progress',num(remote?report.active:s.pending))}${metric('Known exits',num(s.labeled))}
+      ${metric('In progress',num(s.pending))}${metric('Known exits',num(s.labeled))}
       ${metric('Missing exits',num(s.missing))}${metric('Coverage',s.labeled+s.missing ? rate(s.coverage) : '—')}
       ${s.days>=30 ? metric('Training',num(s.train))+metric('Calibration',num(s.calibration))+metric('Holdout',num(s.test)) : ''}
     </div>
     ${evaluated?`<p>On unseen dates, the highest-ranked tenth doubled ${rate(s.precision,2)} of the time versus ${rate(s.baselineRate,2)} overall. Lift was ${fmt(s.lift,2)}×.</p>`:''}
-    <p>${s.labeled?num(s.positives)+' of '+num(s.labeled)+' measured entries doubled after costs. ':''}${s.days<30?'Days count once the 24h exit windows close. ':!model.ready?esc(s.reasons?.[0])+' ':''}Last evaluation ${stamp(model.trainedAt)}.${remote?' Collection began '+stamp(report.started)+'.':''}</p>
+    <p>${s.labeled?num(s.positives)+' of '+num(s.labeled)+' measured entries doubled after costs. ':''}${s.days<30?'Days count once the 24h exit windows close. ':!model.ready?esc(s.reasons?.[0])+' ':''}Last evaluation ${stamp(model.trainedAt)} used up to 60 days of entries.${collection}</p>
     <details><summary>How forecasts qualify</summary>
       <p>The model uses the first available quote from 24 hours to 24 hours and 15 minutes after entry. Missing exits lower coverage and can bias results. Each day counts after its outcomes mature. Testing uses the newest dates, separate from training and calibration, with two days skipped between each period.</p>
       <p>Minimums are 800 training, 300 calibration and 400 holdout observations with both outcomes sufficiently represented, plus 85% coverage. Predictions must beat a constant rate on average and on at least 60% of test days, show at least 1.25× lift, and pass ranking and calibration checks.</p>

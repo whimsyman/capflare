@@ -45,9 +45,24 @@ nav a .i{width:16px}
   nav{gap:14px;height:44px}
   nav a{font-size:12px}
   .title h1{font-size:21px}
+  .heading,.title,.details .priceline,.details .split{flex-wrap:wrap}
+  .heading{gap:8px}
+  .scan{margin-left:auto}
   .tabs.results-tabs{overflow-x:auto;scrollbar-width:none}
+  .details .modalhead{position:sticky;top:0}
+  .details .modalhead .square{width:36px;height:36px}
+  .details .sub,.details .priceline strong,.pairgrid,.details .selectable button{overflow-wrap:anywhere}
+  .details .priceline,.details .split{gap:7px}
+  .details .periods button,.plot-mode button{min-height:30px}
+  .details .selectable button{min-height:44px}
+  .details .price-watch{min-height:40px;margin-top:4px}
+  .details .setup-analysis summary{min-height:38px}
   .details .detail-actions{flex-direction:row;flex-wrap:wrap;gap:7px}
-  .details .detail-actions .btn{flex:1;height:32px;padding:0 8px;min-width:fit-content}
+  .details .detail-actions .btn{flex:1;height:40px;padding:0 8px;min-width:fit-content}
+  dialog input:not([type=checkbox]),dialog form select{font-size:16px}
+  .lookup,.more{flex-wrap:wrap}
+  .more{gap:8px 14px}
+  .more button{min-height:36px}
 }
 .stage.Early{color:var(--lime);background:#26341b;border-color:#354924}
 .stage.Building{color:#85c5fb;background:#13263c;border-color:#1e3750}
@@ -58,6 +73,7 @@ nav a .i{width:16px}
 .set-intro strong{font-size:17px;font-weight:620;letter-spacing:-.45px}
 .set-intro p{font-size:12.5px;margin-top:4px!important;color:#a5b1ad}
 .set-buttons{gap:8px;flex-shrink:0}
+.set-buttons .btn.ph-token{margin:0}
 .set-buttons .btn,.set-toggles select,.level-btn{height:33px;gap:6px;font-size:12px;white-space:nowrap;justify-content:center;padding:0 11px}
 .set-filters{flex-wrap:wrap;padding-top:4px}
 .set-filters .tabs{gap:3px}
@@ -91,7 +107,6 @@ nav a .i{width:16px}
 .set-foot{border-top:1px solid var(--line);padding:13px 19px;flex-wrap:wrap;gap:10px}
 .set-foot small,.set-foot>div>span{display:block}
 .set-foot>div>span{color:#c9d1d9;font-size:12px;margin-bottom:2px}
-.set-buttons .paper-action{border-color:#35482b;color:var(--lime);background:#1f2c19}
 .setup-analysis{border-block:1px solid var(--line);padding:13px 0 14px;margin:17px 0 0}
 .setup-analysis .split h3{margin:0}
 .setup-analysis .reason{margin:8px 0;color:#dce4ed}
@@ -129,16 +144,26 @@ nav a .i{width:16px}
   .set-head .id-text b{font-size:13px!important}
   .set-head .identity{gap:5px}
   .set-head .avatar{height:26px;width:26px}
-  .set-buttons .btn,.set-toggles button,.set-toggles select{font-size:11px;padding-inline:8px}
-  .set-filters .tab{font-size:12px;padding-inline:8px}
-  .evidence{font-size:0}
-  .evidence b{font-size:15px}
-  .set-buttons{gap:5px;flex-wrap:wrap}
+  .set-buttons .btn,.set-toggles button,.set-toggles select{font-size:12px;padding-inline:9px;height:38px}
+  .set-filters .tab{font-size:12px;padding-inline:8px;height:38px}
+  .evidence{font-size:10px;text-align:right}
+  .evidence b{display:block;margin:0;font-size:15px}
+  .set-buttons{gap:6px;flex-wrap:wrap;width:100%}
+  .set-buttons .btn{flex:1 0 auto}
+  .set-market .set-cell strong{font-size:14px;white-space:normal;overflow-wrap:anywhere}
+  .range-box>div{flex-wrap:wrap;gap:4px 8px}
   .setup-bands{display:grid;gap:12px;padding:12px}
   .setup-bands .level-lines{width:auto}
   .range-box,.level-lines{font-size:11px}
 }
-@media(max-width:365px){.set-head .favorite,.set-buttons .i,.evidence small{display:none}.set-buttons .btn{font-size:10.5px}}
+@media(max-width:390px){
+  dialog{padding:14px}
+  .details .pairgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .set-head,.set-foot{padding-inline:10px;gap:5px}
+  .set-buttons .i{display:none}
+  .set-head .favorite{width:25px}
+  .set-buttons .btn{font-size:11.5px;padding-inline:7px}
+}
 
 .lookup{display:flex;align-items:center;gap:9px;margin:12px 0}
 .lookup select{width:auto}

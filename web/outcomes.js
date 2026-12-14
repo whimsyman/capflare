@@ -1,4 +1,5 @@
-import {matches, DAY, HOUR} from './signals.js';
+import {matches, DAY, HOUR, SIGNAL_GRACE, multiples, quoteTime, updateSignalWindows} from './signals.js';
+import {isFreshQuote} from './freshness.js';
 
 export const labelStage = stage => ({Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Early:'Early setup',Building:'Building',Excluded:'Filtered out',Danger:'Danger'}[stage] || 'Momentum');
 export const earlyStage = t => t.stage==='Watch' || t.stage==='Accelerating';
@@ -19,45 +20,21 @@ export function sample(t) {
     gecko:{traders:t.gecko?.traders}};
 }
 
-const isActive = (e,now) => !e.final && now-e.start <= DAY+300_000;
+const isActive = (e,now) => !e.final && now-e.start <= DAY+SIGNAL_GRACE;
 export const activeEntries = (log,now) => log.filter(e=>isActive(e,now));
-export const multiples=[2,5,10,100];
+export {multiples};
 
 export function followSignals(previous,tokens,now,capacity=600,strategy='signals') {
-  const quotes=new Map(tokens.map(t=>[t.id,t]));
   const old=previous.filter(e=>now-e.start<14*DAY);
-  const seen=new Set();
-  for (const e of old) {
-    if(now-e.start<=DAY+300_000) seen.add(e.id);
-    const t=quotes.get(e.id);
-    if (!isActive(e,now) || !t?.price || now<=e.last) continue;
-    e.last=now;
-    e.current=t.price;
-    e.cap=t.marketCap;
-    if(now-e.start<=DAY){
-      e.peak=Math.max(t.price,e.peak);
-      e.low=Math.min(t.price,e.low??e.price);
-      e.peakCap=Math.max(t.marketCap||0,e.peakCap||e.entryCap);
-      if(e.entryCap<1e6 && t.marketCap>=1e6 && !e.millionAt) e.millionAt=now;
-      e.hits??={};
-      for(const k of multiples) if(!e.hits[k] && t.price>=k*e.price) e.hits[k]=now;
-      if(!e.dangerAt && t.stage==='Danger') e.dangerAt=now;
-      for (const minutes of [15,60,360]){
-        const offset=now-e.start-minutes*60_000;
-        if(offset>=0 && offset<=300_000) (e.checkpoints??={})[minutes]??=t.price;
-      }
-    }
-    if(now-e.start>=DAY) e.final=true;
-  }
   const added=[];
-  for(const t of tokens) {
+  for(const t of updateSignalWindows(old,tokens,now)) {
     const qualifies=strategy==='setups' ? t.setup?.stage==='Early' : matches(t)&&actionable(t);
-    if(!qualifies||seen.has(t.id)||!(t.price>0)||!t.buys.m5||!t.sells.m5) continue;
+    if(!qualifies||!t.buys.m5||!t.sells.m5) continue;
     const {id,symbol,address,chain,image,stage,price,marketCap}=t;
-    seen.add(id);
     const signal=strategy==='setups' ? {stage:'Early',score:t.setup.score,rangeHigh:t.setup.breakout,rangeLow:t.setup.support,
       buyPct:t.setup.buyPct,volumeRatio:t.setup.volumeRatio,change5m:t.change.m5,reason:t.setup.reasons?.[0]} : {stage,score:signalScore(t)};
-    added.push({id,symbol,chain,address,image,...signal,price,start:now,last:now,
+    added.push({id,symbol,chain,address,image,...signal,price,start:t.observedAt,last:t.observedAt,
+      lastPriceAt:quoteTime(t),
       low:price,peak:price,entryCap:marketCap,peakCap:marketCap,current:price,cap:marketCap,
       checkpoints:{},hits:{},forecast:t.forecast??null,risk:t.riskScore});
   }
@@ -66,7 +43,7 @@ export function followSignals(previous,tokens,now,capacity=600,strategy='signals
 
 export function stats(log,now=Date.now()) {
   const settled=log.filter(e=>e.final);
-  const mature=log.filter(e=>e.final||now-e.start>DAY+300_000);
+  const mature=log.filter(e=>e.final||now-e.start>DAY+SIGNAL_GRACE);
   const completed=settled.map(e=>e.current/e.price-1).sort((a,b)=>a-b);
   const n=completed.length;
   const median=n?(completed[Math.floor((n-1)/2)]+completed[Math.floor(n/2)])/2:null;
@@ -80,6 +57,7 @@ export function stats(log,now=Date.now()) {
 export function alertState(tokens, settings, filters, saved, prior, cooldowns, now) {
   const active=new Map(), fresh=[];
   for(const t of tokens) {
+    if(!isFreshQuote(t,now)) continue;
     const hazard=t.stage==='Danger' && settings.danger && saved(t.id);
     if(!hazard && (settings.onlySaved ? !saved(t.id) : !matches(t,filters))) continue;
     const rightStage=settings.mode==='all' || (settings.mode==='early' ? earlyStage(t) : t.stage==='Breakout');

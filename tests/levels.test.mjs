@@ -97,3 +97,14 @@ test('a gap through multiple targets creates distinct records and one in-app not
   assert.equal(a.stored().history.length, 2);
   assert.equal(a.notices.length, 1);
 });
+
+test('a conflicting second source stops new alerts and rebases pending ones',()=>{
+  const t=tracker();
+  t.scan(10);
+  t.add(asset.id,'above',11,start);
+  assert.equal(t.scan(12,10,{reference:{source:'Jupiter',at:start+9000,price:9}}).length,0);
+  assert.throws(()=>t.add(asset.id,'below',9,start+12000),/fresh/);
+  assert.equal(t.scan(12,20).length,0);
+  t.scan(10,30);
+  assert.equal(t.scan(11,40).length,1);
+});

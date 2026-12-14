@@ -1,6 +1,8 @@
 // Portable, deterministic forward study. This model never trains on the
 // separate launch study: different population, feature clocks and outcome.
 import { cells, launchStudy } from './launch-study.js'
+import { isFreshQuote } from './freshness.js'
+import { freshQuotesById, quoteTime } from './signals.js'
 export { launchStudy }
 
 const DAY = 86_400_000
@@ -60,31 +62,32 @@ export function dueQuotes(rows, now=Date.now()) {
 }
 
 export function updateCohort(rows, tokens, now=Date.now()) {
-  const market = new Map(tokens.map(t=>[t.id,t]))
+  const market = freshQuotesById(tokens, now)
   const next = []
   for (const r of rows) {
     if (r.v !== VERSION || now-r.start > RETENTION) continue
     if (r.end != null) {
       next.push(r)
-      if (r.end >= now) market.delete(r.id)
+      const t = market.get(r.id)
+      if (t && r.end >= quoteTime(t)) market.delete(r.id)
       continue
     }
     const t = market.get(r.id)
     market.delete(r.id)
-    const late = now-r.start-DAY
+    const due = r.start+DAY
     // Sample exits even after momentum, liquidity or signal quality collapse.
     // Never substitute a stale mark, an intraday high or a late observation.
-    const observed = finite(t?.price) && t.price>0 && late>=0 && late<=GRACE
-    if (!observed && late<=GRACE) {
+    const observed = t && quoteTime(t)>=due && t.observedAt<=due+GRACE
+    if (!observed && now<=due+GRACE) {
       next.push(r)
       continue
     }
     const net = observed ? t.price/r.entry * (1-COST)**2 : null
-    next.push({...r, end:now, net:finite(net) ? net : null})
+    next.push({...r, end:observed ? t.observedAt : now, net:finite(net) ? net : null})
   }
   for (const t of market.values()) {
     if (!candidate(t)) continue
-    next.push({v:VERSION,id:t.id,start:now,entry:t.price,x:features(t)})
+    next.push({v:VERSION,id:t.id,start:t.observedAt,entry:t.price,x:features(t)})
   }
   return next
 }
@@ -184,7 +187,7 @@ export function trainModel(rows, now=Date.now()) {
   }
   const sampled=[...unique.values()]
   const matured=sampled.filter(r=>r.start+DAY+GRACE<=now)
-  const labeled=matured.filter(r=>finite(r.net) && r.net>=0 && r.end>=r.start+DAY && r.end<=r.start+DAY+GRACE)
+  const labeled=matured.filter(r=>finite(r.net) && r.net>=0 && finite(r.end) && r.end>=r.start+DAY && r.end<=r.start+DAY+GRACE)
   const days=[...new Set(matured.map(dayOf))].sort((a,b)=>a-b)
   const reasons=[]
   const summary={
@@ -231,7 +234,7 @@ export function trainModel(rows, now=Date.now()) {
 export function predict(model,t,now=Date.now()) {
   if(!model?.ready || model.version!==VERSION || !candidate(t) || !model.chains?.includes(t.chain) ||
       !finite(model.trainedAt) || now-model.trainedAt>36*3_600_000 || model.trainedAt>now+60_000 ||
-      !finite(t.observedAt) || now-t.observedAt>300_000 || t.observedAt>now+60_000 ||
+      !isFreshQuote(t,now,300_000) ||
       model.w?.length!==WIDTH+1 || model.scale?.length!==2) return null
   const [a,b]=model.scale
   const z=a+b*linear(model.w,features(t))

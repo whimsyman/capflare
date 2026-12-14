@@ -57,13 +57,15 @@ function closes(rows, unit, { interval, limit }, rate = 1, volumeIndex = 5) {
   const windowSize = interval * limit * minute
   const points = new Map()
   for (const row of rows) {
-    if (!Array.isArray(row) || !Number.isFinite(row[0]) || !Number.isFinite(row[4])) continue
+    if (!Array.isArray(row) || !Number.isSafeInteger(row[0]) || !Number.isFinite(row[4])) continue
     // All feeds timestamp candle opens. Chart the close at the interval end.
     const time = row[0] * unit + interval * minute
     const price = row[4] * rate
     const volume = row[volumeIndex]
     // Some sources repeat the prior close in buckets without any swaps.
-    if (volume === 0) continue
+    if (time % (interval * minute) !== 0 ||
+        (volume != null && (!Number.isFinite(volume) || volume <= 0)) ||
+        (volumeIndex === 6 && row[5] != null && (!Number.isFinite(row[5]) || row[5] <= 0))) continue
     if (time > now - windowSize && time <= now && price > 0 && Number.isFinite(price)) {
       const point = { time, price }
       const [, open, high, low, close] = row
@@ -90,8 +92,10 @@ async function poolHistory({ chain, pairAddress, address }, range, signal) {
   const canonical = value => /^0x/i.test(value) ? String(value).toLowerCase() : value
   const sides = [result?.meta?.base?.address, result?.meta?.quote?.address]
   if (!sides.some(side => side && canonical(side) === canonical(address))) return []
+  const pool = result.meta.pool?.address
+  if (pool != null && canonical(pool) !== canonical(pairAddress)) return []
   const points = closes(result.data?.attributes?.ohlcv_list, 1000, range)
-  return Object.assign(points, { source: 'GeckoTerminal', estimated: false })
+  return Object.assign(points, { source: 'GeckoTerminal', estimated: false, pairAddress })
 }
 
 async function pumpHistory(address, range, signal) {
@@ -110,14 +114,16 @@ async function pumpHistory(address, range, signal) {
     if (result?.mint !== address || result.quote !== 'SOL' || result.res !== res ||
         !Array.isArray(result.candles)) break
     if (!i) rate = result.sol_usd ?? null
-    rows.push(...result.candles)
+    for (const row of result.candles) {
+      if (Array.isArray(row) && row[0] >= from * 1000 && row[0] < to * 1000) rows.push(row)
+    }
     to = from
   }
   // The backup feed reports real token/SOL candles plus one current SOL/USD
   // quote. Keep the conversion visible, as it excludes historic SOL/USD drift.
   // Column 5 is the SOL amount. Column 6 is the provider's USD volume.
   const points = closes(rows, 1, range, rate, 6)
-  return Object.assign(points, { source: 'pumpdata.fun (at current SOL/USD)', estimated: true })
+  return Object.assign(points, { source: 'pumpdata.fun (token trades, ≈ USD at current SOL/USD)', estimated: true })
 }
 
 async function meteoraHistory({ address, pairAddress }, range, signal) {
@@ -162,7 +168,7 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
   }
   const currency = quote.address === wrappedSol ? 'SOL' : 'USDC'
   return Object.assign(closes(rows, 1000, bars, quote.price), {
-    source: `Meteora DAMM v2 (at current ${currency}/USD)`, estimated: true,
+    source: `Meteora DAMM v2 (≈ USD at current ${currency}/USD)`, estimated: true, pairAddress,
   })
 }
 
@@ -181,7 +187,7 @@ export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false
   signal?.throwIfAborted()
   if (typeof token?.address !== 'string' || !/^[a-zA-Z0-9]{10,100}$/.test(token.address)) return []
   const range = hours === 24 ? day : intraday
-  const key = `${token.chain}:${token.address}:${token.pairAddress}:${range.interval}`
+  const key = `${token.chain}:${token.address}:${token.pairAddress}:${token.dex}:${range.interval}`
   const now = Date.now()
   for (const [id, entry] of cache) if (entry.expires <= now) cache.delete(id)
   const cached = cache.get(key)?.points
@@ -191,8 +197,10 @@ export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false
   if (points.length < 2 && !geckoOnly && token.chain === 'solana' && token.dex === 'meteora') {
     points = await meteoraHistory(token, range, signal)
   }
-  const isPump = token.chain === 'solana' && (token.address.endsWith('pump') ||
-    ['pumpfun', 'pumpswap'].includes(token.dex))
+  // A pump suffix identifies the launch venue. A token may now trade in
+  // an entirely different pool. Never substitute that other venue's bars.
+  const isPump = token.chain === 'solana' && (['pumpfun', 'pumpswap'].includes(token.dex) ||
+    (token.address.endsWith('pump') && (!token.pairAddress || !token.dex)))
   if (points.length < 2 && isPump && !geckoOnly) {
     // The provider rejects concurrent requests from the same client.
     const pending = pumpQueue.then(() => pumpHistory(token.address, range, signal))

@@ -1,8 +1,16 @@
-# Capflare 2.1
+# Capflare 2.2
 
-[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Paper trading](https://capflare.justloofy.dev/#paper) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Windows x64 installer](https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe) · [Checksums](https://github.com/whimsyman/capflare/releases)
+[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Windows x64 installer](https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe) · [Checksums](https://github.com/whimsyman/capflare/releases)
 
 Capflare watches small crypto markets for unusually broad buying, increasing volume and changes in liquidity. The website and desktop scanner work without a login. Connecting a wallet is optional.
+
+## Compare a token with Phantom
+
+Scanner and Setups start with **Phantom Explore**. The collector samples the first two [Solana directory](https://phantom.com/explore/solana) pages and the first Ethereum, Base and BNB Chain pages roughly every nine minutes. Only a matching network and contract qualify. The directory expires after 45 minutes if updates fail. **All markets** opens the wider scanner. The watchlist, exact-contract lookup, wallet activity and historical performance remain independent of this display filter.
+
+Check the full address in token details and use **Open in Phantom** to compare the same network and contract. [Phantom can group assets by ticker](https://help.phantom.com/articles/understand-asset-pages-in-phantom-52633747656211). A public listing does not ensure identity verification, [a wallet price](https://help.phantom.com/articles/why-some-tokens-in-phantom-don-t-show-a-price-or-can-t-be-swapped-4406389241107) or the ability to swap.
+
+Capflare uses USD quotes from the deepest matching DEX Screener pool returned, with Jupiter and GeckoTerminal fallbacks. The time shown is the sampled quote time, which can differ from the last trade. Provider timestamps and cache ages take precedence where available. Quotes expire after two minutes. When a recent comparison is available, a discrepancy of at least 10% relative to that second price excludes the quote from rankings, alerts and new performance measurements. Priority scans check Solana prices with [Jupiter](https://developers.jup.ag/docs/price) when available. Token details show both sources separately.
 
 ## Start with Setups
 
@@ -16,18 +24,12 @@ The [screening rules](web/setups.js) score buy demand (25), volume pace (20), pa
 
 **Track record** opens the signal log. **My setups** saves signals observed while this device is scanning. **Cloud setups** tracks the independent three-minute scanner and displays its 50 most recent entries. Each version records one qualifying Early observation per token per 24-hour window plus a five-minute grace period. They can see different tokens or record different entry prices. The summaries include failed moves and missing outcomes. The device keeps up to 300 setup entries and the collector keeps up to 600, for at most 14 days.
 
-## Practice a trade
-
-[Paper trades](https://capflare.justloofy.dev/#paper) starts with $10,000 in virtual cash. Open a setup or token and select **Paper trade**. Adjust size, fees, slippage, stop, profit target and optional trailing exit. The initial assumptions are $100 per position, 1% fees and 1% adverse slippage on each side, a 15% stop and a 50% target. These are configurable simulation settings. The simulator supports 12 simultaneous long positions and a 1,000-trade journal. Use **Export JSON** before resetting the local account.
-
-Keep the app running. Simulated exits use observed quotes and may fill past a configured level. Price movement between scans, real order depth and the ability to sell cannot be reproduced. No order is sent to Phantom or any exchange.
-
 ## Find early activity
 
 1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The default range is $10K–$3M with $3K or more in liquidity.
 2. Compare **Early** with **Momentum**. Early gives weight to growth in participation and liquidity, unusual volume and buy pressure while the price can still be flat. Momentum rewards strength already visible in the price. Both scores are rule-based rankings. Neither is a probability.
 3. Open a token to inspect the [score components](web/flow.js), risk deductions, trading activity, chain and address. Risk checks include thin or falling liquidity, concentrated holdings, authority settings, suspicious turnover, a lack of sells, sampled developer sales and closely timed wallet activity where data is available.
-4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Dashed line sections mark missing intervals. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. An unavailable interval stays empty.
+4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Blank breaks mark gaps or changes of source. Price changes use comparable observations or a provider-reported price change. Archive points with unknown pools appear separately and do not establish changes. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. An unavailable interval stays empty.
 5. Search by name or paste a full Solana or EVM token contract for a direct pool lookup. Star a token to keep tracking it. Use the bell for early signals, breakouts or both. A saved token can also trigger a danger warning. **Setups → Setup alerts** selects the Early rule and uses your chosen scanner or watchlist scope. The first scan sets a baseline and repeat alerts for the same token and stage are limited to one per hour.
 6. **Set a price alert** creates a one-time crossing alert above or below the current USD price. It checks consecutive observations from the same pool and source. After a restart or a gap over two minutes, it starts a new baseline. Manage these alerts from the bell. System notifications require opt-in.
 
@@ -54,20 +56,20 @@ Wallet radar samples pump.fun activity including large buys, sells and creator s
 
 - Full market discovery runs roughly once per minute in a visible browser tab or while the desktop app is running, including minimized. Capflare requests up to 24 priority quotes every ten seconds. Providers can cache or throttle requests. The feed badge shows the last scan and coverage limits.
 - The independent cloud collector runs every three minutes. It keeps recording public signals, chart observations and training data while your PC is off. No personal alert settings or followed wallet list are uploaded to the collector.
-- Personal alerts require the scanner to be running. The Windows app can forward new alerts to a Discord channel when you provide a webhook and enable forwarding. The URL is encrypted with the OS credential store. Delivery depends on channel permissions, connectivity and Discord rate limits.
+- Personal alerts require a visible browser tab or the running desktop app. The Windows app can forward new alerts to a Discord channel when you provide a webhook and enable forwarding. The URL is encrypted with the OS credential store. Delivery depends on channel permissions, connectivity and Discord rate limits.
 - The per-user Windows installer is unsigned. Windows may show an unknown-publisher warning. Compare its SHA-256 with the checksum in the release.
 
 ## Validate the signals
 
-**Signal log → Performance** shows the cloud study and current validation status. **Cloud log** contains recent shared observations. **Device log** contains locally observed signals including temporary gains and losses. An eligible stage starts a 24-hour watch. Price changes at 15m, 1h, 6h and 24h use the first observation within five minutes of each mark. Missing checkpoints remain missing. Peak and low values reflect available scans. The ledger tracks 2×, 5×, 10× and 100× moves plus the first observed crossing of $1M market cap. Results exclude costs and execution risk.
+**Signal log → Performance** shows the cloud study and current validation status. **Cloud log** contains recent shared observations. **Device log** contains locally observed signals including temporary gains and losses. An eligible stage starts a 24-hour watch. Price changes at 15m, 1h, 6h and 24h use the first observation within five minutes of each mark. Repeated observations cannot complete a checkpoint. Missing checkpoints remain missing. Older entries keep the values originally recorded. Peak and low values reflect available scans. The ledger tracks 2×, 5×, 10× and 100× moves plus the first observed crossing of $1M market cap. Results exclude costs and execution risk.
 
 A separate forward model records qualifying tokens including quiet ones and evaluates a 2× price at the 24h endpoint under assumed costs of 1% per side. It withholds forecasts until at least 30 mature cohort days, sufficient examples, adequate coverage and independent time-split performance checks. There is no guarantee it will pass. The historical launch chart is a separate pump.fun comparison measured from minute five using intraday peak market caps. It cannot establish live scanner performance. See [study design, missing data and limitations](research/README.md).
 
 ## Providers and storage
 
-[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles converted at the current SOL/USD rate. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools converted using the current quote currency rate. These conversions are labeled. Dashed card charts use estimates from reported price changes when history is scarce.
+[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles converted at the current SOL/USD rate. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools converted using the current quote currency rate. These conversions are labeled ≈ USD. Highlight cards use recorded points and wait for history when coverage is sparse.
 
-The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Paper positions, alert settings, watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
+The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Alert settings, watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
 
 ## Development
 
@@ -90,6 +92,6 @@ npm run dist
 
 The smoke test uses live markets and a simulated Discord transport. The output is `desktop/dist/Capflare-Windows-x64.exe`. GitHub Actions tests pushes to main and publishes only `web/` to Pages. The custom domain is managed in Pages settings. Releasing a desktop build and deploying the collector are separate operations.
 
-The [collector](supabase/functions/capflare-scan/index.ts) uses a private schema, row-level security, Postgres Cron, pg_net and short-lived single-use invocation tickets. For an independent installation set the project URL in the SQL, web/cloud.js and the web CSP to your own deployment. Apply the migrations in order, deploy the function with its shared web modules and platform JWT checks off because POST authenticates via a DB ticket, then test `select capflare.run_scan()` before applying [the schedule](supabase/schedule.sql). The public GET is read-only. To stop background runs, unschedule only the job named `capflare-scan-v2`.
+The [collector](supabase/functions/capflare-scan/index.ts) uses a private schema, row-level security, Postgres Cron, pg_net and short-lived single-use invocation tickets. For an independent installation set the project URL in the SQL, web/cloud.js and the web CSP to your own deployment. Apply the migrations in order, deploy the function with its catalog module and shared web modules and platform JWT checks off because POST authenticates via a DB ticket, then test `select capflare.run_scan()` before applying [the schedule](supabase/schedule.sql). The public GET is read-only. To stop background runs, unschedule only the job named `capflare-scan-v2`.
 
 Inter is bundled under its [SIL Open Font License](web/Inter-LICENSE.txt).

@@ -15,7 +15,6 @@
   <link rel="stylesheet" href="./wallets.css">
   <link rel="stylesheet" href="./phantom.css">
   <link rel="stylesheet" href="./lab.css">
-  <link rel="stylesheet" href="./paper.css">
   <link rel="stylesheet" href="./levels.css">
   <link rel="stylesheet" href="./trader.css">
 </head>
@@ -27,13 +26,12 @@
     <nav aria-label="Pages">
       <a href="#scanner" data-nav="scanner"><i data-icon="radar"></i>Scanner</a>
       <a href="#setups" data-nav="setups"><i data-icon="pulse"></i>Setups<span id="early-count"></span></a>
-      <a href="#paper" data-nav="paper"><i data-icon="layers"></i>Paper trades</a>
       <a href="#watchlist" data-nav="watchlist"><i data-icon="star"></i>Watchlist<span id="saved-count"></span></a>
       <a href="#wallets" data-nav="wallets"><i data-icon="wallet"></i>Wallets</a>
       <a href="#signals" data-nav="signals"><i data-icon="history"></i>Signal log</a>
     </nav>
     <div class="tools">
-      <button id="search" title="Search tokens (/)"><i data-icon="search"></i><span>Search tokens</span><kbd>/</kbd></button>
+      <button id="search" aria-label="Search tokens" title="Search tokens (/)"><i data-icon="search"></i><span>Search tokens</span><kbd>/</kbd></button>
       <button class="btn square" id="alerts" title="Alerts" aria-label="Alerts"><i data-icon="bell"></i></button>
       <a class="btn primary" id="desktop" title="Download for Windows 64-bit" href="https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe" target="_blank" rel="noopener noreferrer"><i data-icon="download"></i><span>Desktop app</span></a>
     </div>
@@ -43,6 +41,13 @@
       <div class="title"><h1 id="page-title">Breakout scanner</h1><button id="status" class="status" title="Feed details">Scanning</button></div>
       <div class="scan"><button id="rapid" data-do="feed">10s priority</button><span id="countdown" role="timer">Fetching markets…</span><button id="refresh" class="square btn" aria-label="Refresh markets" title="Refresh now"><i data-icon="refresh"></i></button></div>
     </div>
+    <section id="market-scope" aria-label="Market coverage" hidden>
+      <div role="group" aria-label="Token directory">
+        <button data-scope="phantom" aria-pressed="true">Phantom Explore</button>
+        <button data-scope="all" aria-pressed="false">All markets</button>
+      </div>
+      <button id="coverage" data-do="feed" title="View price sources and directory coverage"></button>
+    </section>
     <div id="notice" role="status"></div>
     <section id="leaders" aria-label="Market highlights"></section>
     <section id="controls" aria-label="Scanner filters"></section>

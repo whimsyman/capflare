@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSeries} from '../web/plots.js';
-import {alertState,followSignals,stats,priority} from '../web/outcomes.js';
+import {activeEntries,alertState,followSignals,stats,priority} from '../web/outcomes.js';
 import {DAY,HOUR,defaults} from '../web/signals.js';
 const start=Date.UTC(2026,11,14);
 const asset={
@@ -10,6 +10,7 @@ const asset={
   buys:{m5:25},sells:{m5:5},price:1,marketCap:30000,liquidity:15000,observedAt:start
 };
 const point=(minutes,price,cap)=>({time:start-60_000*minutes,price,cap});
+const quote=(elapsed,patch={})=>({...asset,observedAt:start+elapsed,...patch});
 
 test('the selected window sets both the axis limits and the included observations',()=>{
   const data=[point(800,9),point(220,8),point(20,2),point(4,3)];
@@ -64,9 +65,9 @@ test('early entries retain temporary peaks, $1M crossing, and later losses',()=>
   const e=followSignals([],[asset],start);
   assert.equal(e.length,1);
   assert.equal(e[0].score,72);
-  followSignals(e,[{...asset,price:101,marketCap:3e6}],start+15*60_000);
-  followSignals(e,[{...asset,price:.3,marketCap:9000,stage:'Danger'}],start+HOUR);
-  followSignals(e,[{...asset,price:.4,marketCap:12000}],start+DAY);
+  followSignals(e,[quote(15*60_000,{price:101,marketCap:3e6})],start+15*60_000);
+  followSignals(e,[quote(HOUR,{price:.3,marketCap:9000,stage:'Danger'})],start+HOUR);
+  followSignals(e,[quote(DAY,{price:.4,marketCap:12000})],start+DAY);
   assert.equal(e[0].checkpoints[15],101);
   assert.equal(e[0].checkpoints[60],.3);
   assert.equal(e[0].dangerAt,start+HOUR);
@@ -79,9 +80,63 @@ test('early entries retain temporary peaks, $1M crossing, and later losses',()=>
 });
 test('missing outcomes cannot be reclassified as successes',()=>{
   const e=followSignals([],[asset],start);
-  const next=followSignals(e,[{...asset,price:200}],start+DAY+600_000);
+  const next=followSignals(e,[quote(DAY+600_000,{price:200})],start+DAY+600_000);
   const summary=stats(next,start+DAY+600_000);
   assert.equal(summary.missed,1);
   assert.equal(summary.settled,0);
   assert.equal(summary.hits[0],0);
+});
+
+test('enriching an earlier quote never advances the checkpoint or the 24h close',()=>{
+  const log=followSignals([],[asset],start+5000);
+  assert.equal(log[0].start,start);
+  for(const elapsed of [15*60_000,HOUR,6*HOUR,DAY]){
+    const early=quote(elapsed-5000,{price:1.1});
+    followSignals(log,[early],early.observedAt);
+    followSignals(log,[early],start+elapsed+2000);
+    assert.equal(log[0].last,early.observedAt);
+    assert.equal(log[0].checkpoints[elapsed/60_000],undefined);
+    assert.equal(log[0].final,undefined);
+    const fresh=quote(elapsed+10000,{price:1.2});
+    followSignals(log,[fresh],start+elapsed+15000);
+    if(elapsed<DAY) assert.equal(log[0].checkpoints[elapsed/60_000],1.2);
+    else assert.equal(log[0].final,true);
+    assert.equal(log[0].last,fresh.observedAt);
+  }
+  assert.equal(activeEntries(log,start+DAY+15000).length,0);
+});
+
+test('ignore old or duplicated provider prices, allow identical prices at new timestamps',()=>{
+  const log=followSignals([],[asset],start);
+  const due=start+HOUR;
+  followSignals(log,[quote(HOUR,{priceAt:due-1000,price:1.2})],due);
+  followSignals(log,[quote(HOUR+1000,{priceAt:due-1000,price:5})],due+1000);
+  assert.equal(log[0].last,due);
+  assert.equal(log[0].peak,1.2);
+  assert.equal(log[0].checkpoints[60],undefined);
+  followSignals(log,[quote(HOUR+2000,{priceAt:due+1000,price:1.2})],due+2000);
+  assert.equal(log[0].checkpoints[60],1.2);
+  const old=quote(DAY,{priceAt:start+DAY-1,price:3});
+  followSignals(log,[old],start+DAY);
+  assert.equal(log[0].final,undefined);
+  const delayed=quote(DAY+300_000,{price:5});
+  const next=followSignals(log,[delayed],start+DAY+305_000);
+  assert.equal(next.length,1);
+  assert.equal(next[0].final,true);
+  assert.equal(next[0].current,5);
+  assert.equal(next[0].peak,3);
+});
+
+test('stale, future and missing timestamps cannot open or close a watch or trigger an alert',()=>{
+  const settings={mode:'all',enabled:true,threshold:55,danger:true};
+  const log=followSignals([],[asset],start);
+  for(const patch of [{observedAt:undefined},{observedAt:start+DAY+1000},{observedAt:start+DAY-121000},
+    {priceAt:start+DAY-180000},{source:'Jupiter',staleFlow:true}]){
+    const t=quote(DAY,{price:20,...patch});
+    assert.equal(followSignals([],[t],start+DAY).length,0);
+    followSignals(log,[t],start+DAY);
+    assert.equal(log[0].last,start);
+    assert.equal(log[0].current,1);
+    assert.equal(alertState([t],settings,defaults,()=>true,new Map(),new Map(),start+DAY).fresh.length,0);
+  }
 });

@@ -115,7 +115,7 @@ function fromJupiter(asset, token) {
     organicScoreLabel: ['low', 'medium', 'high'].includes(token.organicScoreLabel)
       ? token.organicScoreLabel : null
   };
-  return quote(asset, {
+  const result=quote(asset, {
     baseToken: token, priceUsd: token.usdPrice, marketCap: token.mcap,
     fdv: token.fdv, liquidity: { usd: token.liquidity },
     pairCreatedAt: Date.parse(token.firstPool?.createdAt),
@@ -126,6 +126,11 @@ function fromJupiter(asset, token) {
       buys: stats[key]?.numBuys, sells: stats[key]?.numSells
     }]))
   }, 'Jupiter');
+  if (result && updatedAt) {
+    result.priceAt=updatedAt;
+    asset.reference={source:'Jupiter',price:result.price,at:updatedAt};
+  }
+  return result;
 }
 
 function fromGecko(asset, token, pool) {
@@ -162,7 +167,7 @@ export function fetchFastQuotes(options = {}) {
   return scan(options, false);
 }
 
-async function scan({ watchlist = [], signal }, discoverMarkets) {
+async function scan({ watchlist = [], signal, extra = [], checkPrices = false }, discoverMarkets) {
   signal?.throwIfAborted();
   const sources = new Set();
   const warnings = new Set();
@@ -187,11 +192,14 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
       const timeout = AbortSignal.timeout(4200);
       const response = await fetch(url, {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        cache: discoverMarkets ? 'default' : 'no-store',
+        cache: 'no-store',
         credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error'
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      accept(await response.json());
+      const body=await response.json();
+      // Some providers expose CDN age. In a browser it may be hidden by CORS.
+      const age=Number(response.headers?.get('age'));
+      accept(body, Date.now()-(Number.isFinite(age) && age>0 ? Math.round(age*1000) : 0));
       sources.add(provider);
     } catch {
       signal?.throwIfAborted();
@@ -212,7 +220,7 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
     const url = GECKO + (isNew ? '/new_pools?include=base_token' :
       '/' + chain + '/trending_pools?duration=1h&include=base_token');
     const time = Date.now();
-    await request('GeckoTerminal', url, data => {
+    await request('GeckoTerminal', url, (data,at) => {
       const tokens = new Map(list(data.included).map(item => [item.id, item.attributes]));
       const entries = [];
       for (const pool of list(data.data)) {
@@ -225,6 +233,7 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
         if (isNew) newListings.add(asset.id);
         if (!pool.attributes) continue;
         const fallback = fromGecko(asset, token, pool);
+        if (fallback) fallback.priceAt=at;
         keepDeepest(alternatives, fallback);
         if (!fallback?.pairAddress) continue;
         const flow = pool.attributes.transactions?.m5;
@@ -269,6 +278,8 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
   ];
 
   await Promise.all(discover);
+  // The directory is an identity source only. Every match needs a fresh pool.
+  for (const item of await extra) add(item.chain,item.address);
   if (discoverMarkets) {
     // Keep following promising young pools long enough to build a baseline.
     // This cache holds only identities, never market snapshots.
@@ -292,11 +303,13 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
   for (const [chain, addresses] of groups) {
     for (let i = 0; i < addresses.length; i += 30) {
       const chunk = addresses.slice(i, i + 30);
-      batches.push(request('DEX Screener', DEX + '/tokens/v1/' + chain + '/' + chunk.join(','), data => {
+      batches.push(request('DEX Screener', DEX + '/tokens/v1/' + chain + '/' + chunk.join(','), (data,at) => {
         for (const pair of list(data)) {
           const key = identity(pair?.chainId, pair?.baseToken?.address);
           if (key?.chain !== chain || !chunk.includes(key.address)) continue;
-          keepDeepest(quotes, quote(assets.get(key.id), pair, 'DEX Screener'));
+          const row=quote(assets.get(key.id), pair, 'DEX Screener');
+          if (row) row.priceAt=at;
+          keepDeepest(quotes, row);
         }
       }));
     }
@@ -315,6 +328,23 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
       }
     }));
   }
+  // Priority scans can check a whole Solana batch in one additional request.
+  // Use SOL as a block-height reference to reject old last-swap prices.
+  if (checkPrices && !discoverMarkets && groups.has('solana')) {
+    const sol='So11111111111111111111111111111111111111112';
+    const ids=[...new Set([sol,...groups.get('solana')])].slice(0,50);
+    batches.push(request('Jupiter', 'https://api.jup.ag/price/v3?ids='+ids.join(','), (data,at)=>{
+      const head=data?.[sol]?.blockId;
+      if (!Number.isSafeInteger(head)) return;
+      for (const address of ids) {
+        const asset=assets.get('solana:'+address);
+        const price=positive(data[address]?.usdPrice);
+        const block=data[address]?.blockId;
+        if (!asset || !price || !Number.isSafeInteger(block) || block<head-150 || block>head+150) continue;
+        asset.reference={source:'Jupiter',price,at,block};
+      }
+    }));
+  }
   await Promise.all(batches);
   signal?.throwIfAborted();
 
@@ -326,6 +356,11 @@ async function scan({ watchlist = [], signal }, discoverMarkets) {
     token.image ||= asset.image;
     token.boosted ||= Boolean(asset.boosted);
     if (asset.jupiter) token.jupiter = asset.jupiter;
+    if (asset.reference && token.source!=='Jupiter') token.reference=asset.reference;
+    else if (token.source==='DEX Screener' && alternatives.get(id)?.source==='GeckoTerminal') {
+      const other=alternatives.get(id);
+      token.reference={source:other.source,price:other.price,at:other.priceAt};
+    }
     const flow = geckoPools.get(id + ':' + token.pairAddress);
     if (flow) token.gecko = flow;
     if (newListings.has(id) && !launches.has(id) && token.marketCap >= 4500 &&

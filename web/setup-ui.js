@@ -1,5 +1,7 @@
 import {esc,icon,money,price,percent,factor,fmt,pct,dateTime,ageText} from './ui.js';
 import {rankedSetups} from './radar.js';
+import {phantomTokenLink} from './phantom.js';
+import {isFreshQuote} from './freshness.js';
 import {labelStage} from './outcomes.js';
 
 const label=s=>'<span class="stage '+s.stage+'">'+labelStage(s.stage)+'</span>';
@@ -62,21 +64,27 @@ function card(t,entry,{identity,star}){
     <div class="set-foot"><div><span>${esc(observation(s))}</span>
     ${entry?`<small>Early at ${price(entry.price)} · ${age} ago · ${percent((t.price/entry.price-1)*100)} since</small>`:reason?'<small>'+esc(reason)+'</small>':''}</div>
     <div class="set-buttons"><button class="btn" data-open="${id}">Chart ${icon('trend',15)}</button><button class="btn" data-levels="${id}">${icon('bell',15)} Price alert</button>
-    <button class="btn paper-action" data-paper-order="${id}">Paper trade</button></div></div>
+    ${phantomTokenLink(t)}</div></div>
   </article>`;
 }
 
+export function matchesSetupFilters(t,filters){
+  return (!filters.small||t.marketCap<=100000)&&
+    (!filters.tight||t.setup.rangePct!=null&&t.setup.rangePct<=12)&&
+    (!filters.solana||t.chain==='solana')&&(!filters.pace||t.setup.volumeRatio>=1.5);
+}
+
 export function setupPage({tokens,entries,filters,limit,more,empty,...tools}){
-  const live=tokens.filter(t=>t.setup&&Date.now()-t.observedAt<=120000);
+  const now=Date.now();
+  const fresh=tokens.filter(t=>t.setup && isFreshQuote(t,now));
+  const live=fresh.filter(t=>matchesSetupFilters(t,filters));
   const items=rankedSetups(live);
   const early=items.filter(t=>t.setup.stage==='Early');
   const building=items.filter(t=>t.setup.stage==='Building');
   const excluded=live.filter(t=>!t.setup.eligible&&t.marketCap>=10000&&t.marketCap<=1000000)
     .sort((a,b)=>b.earlyScore-a.earlyScore);
   const groups={candidates:items,early,building,excluded};
-  const list=groups[filters.tab].filter(t=>(!filters.small||t.marketCap<=100000)&&
-    (!filters.tight||t.setup.rangePct!=null&&t.setup.rangePct<=12)&&
-    (!filters.solana||t.chain==='solana')&&(!filters.pace||t.setup.volumeRatio>=1.5));
+  const list=groups[filters.tab];
   const order={cap:(a,b)=>a.marketCap-b.marketCap,buys:(a,b)=>b.setup.buyPct-a.setup.buyPct,
     pace:(a,b)=>b.setup.volumeRatio-a.setup.volumeRatio,liquidity:(a,b)=>b.liquidity-a.liquidity};
   if(order[filters.order])list.sort(order[filters.order]);
@@ -97,7 +105,7 @@ export function setupPage({tokens,entries,filters,limit,more,empty,...tools}){
     <p class="set-summary">${filters.tab==='excluded'?'These tokens failed one or more early checks.':early.length===0?'No token meets all the Early checks right now. Building means the evidence is incomplete.':'Early requires accelerating volume, buying pressure, growth and at least 60 evidence points.'}
       Scores measure activity, not odds. <button data-do="method">See criteria</button></p>
     ${list.length?`<div class="setup-list">${list.slice(0,limit).map(t=>card(t,log.get(t.id),tools)).join('')}</div>${more(list.length)}`:
-      empty('pulse',!live.length?'Waiting for fresh quotes':'No matches right now','This list updates with each scan. Extended moves and high-risk tokens are screened out.',
+      empty('pulse',!fresh.length?'Waiting for fresh quotes':'No matches right now',fresh.length && fresh.length!==live.length?'Try clearing your filters to see more tokens.':'This list updates with every scan.',
         '<button class="btn" data-do="resetSetups">Show all candidates</button>')}`;
   return {controls,results};
 }

@@ -1,5 +1,7 @@
 // Price levels and demand evidence come from observations available at the
 // quote timestamp. No future prices, simulated candles or predicted returns.
+import { isFreshQuote } from './freshness.js';
+
 const MINUTE = 60_000;
 const finite = Number.isFinite;
 const positive = n => finite(n) && n > 0;
@@ -117,8 +119,7 @@ export function evaluateSetup(t, history = [], now = Date.now(), {
   const { liquidity, marketCap, riskScore, wallet } = t;
   const volume = t.volume?.m5, m5 = t.change?.m5, h1 = t.change?.h1;
   const reasons = [], disqualifiers = [], missing = [];
-  const stale = !finite(t.observedAt) || !finite(now) || now - t.observedAt > 2 * MINUTE ||
-    t.observedAt > now + 5000 || (t.source === 'Jupiter' && t.staleFlow);
+  const stale = !isFreshQuote(t, now);
   if (stale) disqualifiers.push('Waiting for a fresh quote');
   if (!positive(t.price) || !finite(m5) || !finite(h1)) disqualifiers.push('Price history is incomplete');
   if (!positive(marketCap)) disqualifiers.push('Market cap unavailable');

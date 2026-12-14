@@ -1,11 +1,10 @@
+import { isFreshQuote, comparison } from './freshness.js';
 import { chainName, dateTime, esc, icon, price, short } from './ui.js';
 
 const KEY = 'levels';
 const validId = id => typeof id === 'string' && /^[a-z0-9-]{1,32}:[\w-]{12,128}$/.test(id);
 const positive = value => Number.isFinite(value) && value > 0;
-const fresh = (q, now) => validId(q?.id) && positive(q.price) && Number.isSafeInteger(q.observedAt) &&
-  q.observedAt > 0 && q.observedAt <= now && now - q.observedAt <= 90_000 &&
-  !(q.source === 'Jupiter' && q.staleFlow);
+const fresh = (q, now) => validId(q?.id) && isFreshQuote(q, now, 90_000) && !comparison(q,now)?.conflict;
 const key = r => [r.id, r.direction, r.target].join('|');
 const active = r => validId(r?.id) && positive(r.target) && ['above', 'below'].includes(r.direction)
   && typeof r.symbol === 'string' && Number.isSafeInteger(r.createdAt);
@@ -23,7 +22,7 @@ function restore(data) {
 export function crossedLevel(rule, before, after, now) {
   if (!fresh(after, now) || !before || before.id !== rule.id || after.id !== rule.id ||
       !positive(before.price) || !Number.isSafeInteger(before.observedAt) ||
-      after.observedAt <= Math.max(rule.createdAt, before.observedAt) ||
+      (after.priceAt ?? after.observedAt) <= Math.max(rule.createdAt, before.priceAt ?? before.observedAt) ||
       after.observedAt - before.observedAt > 120_000 ||
       before.pairAddress !== after.pairAddress || before.source !== after.source) return false;
   return rule.direction === 'above' ? before.price < rule.target && after.price >= rule.target :
@@ -75,7 +74,15 @@ export function createLevels({ show, close, toast, openToken, get, store }) {
   function observe(tokens, now = Date.now()) {
     const next = new Map();
     for (const t of tokens) {
-      if (fresh(t, now) && t.observedAt > (next.get(t.id)?.observedAt ?? quotes.get(t.id)?.observedAt ?? 0)) {
+      const previous=next.get(t.id) ?? quotes.get(t.id);
+      if(comparison(t,now)?.conflict && t.observedAt>=(previous?.observedAt??0)){
+        // The previous good quote must not remain selectable as current.
+        next.delete(t.id);
+        quotes.delete(t.id);
+        continue;
+      }
+      if (fresh(t, now) && t.observedAt > (previous?.observedAt ?? 0) &&
+          (t.priceAt ?? t.observedAt) > (previous?.priceAt ?? previous?.observedAt ?? 0)) {
         next.set(t.id, t);
       }
     }
@@ -161,7 +168,7 @@ export function createLevels({ show, close, toast, openToken, get, store }) {
       </form>
       ${typeof Notification !== 'undefined' ? `<label class="check"><input type="checkbox" id="lv-native"
         ${state.native && canNotify() ? 'checked' : ''}>System notifications for price alerts</label>` : ''}
-      <p class="fine">Keep Capflare open. Alerts use sampled USD prices and can miss moves between scans or during outages.</p>
+      <p class="fine">Keep this browser tab visible or use the desktop app. Alerts use sampled USD prices and can miss moves between scans or during outages.</p>
       <div id="lv-lists"></div>`);
     const root = dialog();
     if (!root) return;

@@ -205,3 +205,33 @@ test('new multi-chain pools only attach trader counts to the exact matching pool
   assert.equal(result.tokens[0].chain, 'base');
   assert.deepEqual(result.tokens[0].gecko, { traders: 24, buyers: 20, sellers: 5 });
 });
+
+test('an exact priority mint can carry a second price without replacing pool or cap data',async t=>{
+  const id='FoXyMu5xwXre7zEoSvzViRk3nGawHUp9kUh97y2NDhcq';
+  let block=990;
+  intercept(t,({pathname,searchParams},options)=>{
+    assert.equal(options.cache,'no-store');
+    if(pathname.startsWith('/tokens/v1/'))return response([{...pair,baseToken:{address:id}}]);
+    if(pathname==='/price/v3'){
+      assert.equal(searchParams.get('ids'),mint+','+id);
+      return response({[mint]:{blockId:1000,usdPrice:50},[id]:{blockId:block,usdPrice:0.0022}});
+    }
+  });
+  const request={watchlist:[{chain:'solana',address:id}],checkPrices:true};
+  const first=(await fetchFastQuotes(request)).tokens[0];
+  assert.equal(first.price,0.002);
+  assert.equal(first.marketCap,90000);
+  assert.equal(first.reference.price,0.0022);
+  assert.equal(first.reference.source,'Jupiter');
+  block=450;
+  assert.equal((await fetchFastQuotes(request)).tokens[0].reference,undefined);
+});
+
+test('directory identities request real quotes and stale cache ages are preserved', async t=>{
+  intercept(t,({pathname})=>{
+    if(pathname.startsWith('/tokens/v1/'))return {...response([pair]),headers:new Headers({age:'240'})};
+  });
+  const result=await fetchMarkets({extra:Promise.resolve([{chain:'solana',address:mint,price:1234}])});
+  assert.equal(result.tokens[0].price,0.002);
+  assert.ok(result.fetchedAt-result.tokens[0].priceAt>=240000);
+});

@@ -189,7 +189,7 @@ test('only eligible positive signals with real buys and sells open a tracking wi
   const first = trackSignals([], [{ ...signal, score: logThreshold }], now);
   assert.equal(first.added.length, 1);
   assert.equal(first.log[0].entryCap, 100_000);
-  const next = trackSignals(first.log, [{ ...signal, price: 1.4 }], now + minute);
+  const next = trackSignals(first.log, [{ ...signal, observedAt: now + minute, price: 1.4 }], now + minute);
   assert.equal(next.added.length, 0);
   assert.equal(next.log.length, 1);
   assert.equal(next.log[0].price, 1);
@@ -198,29 +198,29 @@ test('only eligible positive signals with real buys and sells open a tracking wi
 
 test('losses stay recorded even after a token drops out of the filters and peaks are preserved', () => {
   let { log } = trackSignals([], [signal], now);
-  ({ log } = trackSignals(log, [{ ...signal, price: 3 }], now + HOUR));
-  const loss = { ...signal, marketCap: 2000, price: 0.02, score: 0 };
+  ({ log } = trackSignals(log, [{ ...signal, observedAt: now + HOUR, price: 3 }], now + HOUR));
+  const loss = { ...signal, observedAt: now + DAY, marketCap: 2000, price: 0.02, score: 0 };
   ({ log } = trackSignals(log, [loss], now + DAY));
   const result = log[0];
   assert.equal(result.final, true);
   assert.equal(result.peak, 3);
   assert.equal(result.current, 0.02);
   assert.equal(result.cap, 2000);
-  ({ log } = trackSignals(log, [signal], now + DAY + minute));
+  ({ log } = trackSignals(log, [{...signal,observedAt:now+DAY+minute}], now + DAY + minute));
   assert.equal(log[0].current, 0.02);
   assert.equal(log[0].last, now + DAY);
 });
 
 test('a missed 24h endpoint stays unavailable, even for a later quote or an identical ticker', () => {
   let { log } = trackSignals([], [signal], now);
-  const other = { ...signal, id: 'base:mint1', chain: 'base', price: 10, score: 0 };
+  const other = { ...signal, observedAt: now + DAY, id: 'base:mint1', chain: 'base', price: 10, score: 0 };
   ({ log } = trackSignals(log, [other], now + DAY));
-  ({ log } = trackSignals(log, [{ ...signal, price: 99, score: 0 }], now + DAY + 6 * minute));
+  ({ log } = trackSignals(log, [{ ...signal, observedAt: now + DAY + 6 * minute, price: 99, score: 0 }], now + DAY + 6 * minute));
   assert.ok(!log[0].final);
   assert.equal(log[0].last, now);
   assert.equal(log[0].current, 1);
   assert.equal(log[0].peak, 1);
-  const retry = trackSignals(log, [signal], now + 2 * DAY);
+  const retry = trackSignals(log, [{ ...signal, observedAt: now + 2 * DAY }], now + 2 * DAY);
   assert.equal(retry.added.length, 1);
   assert.equal(retry.log.length, 2);
   assert.equal(trackSignals(retry.log, [], now + 7 * DAY).log.length, 1);
@@ -228,7 +228,7 @@ test('a missed 24h endpoint stays unavailable, even for a later quote or an iden
 
 test('the grace period allows a delayed final quote but excludes it from the 24h peak', () => {
   const first = trackSignals([], [signal], now);
-  const delayed = trackSignals(first.log, [{ ...signal, price: 5 }], now + DAY + 5 * minute);
+  const delayed = trackSignals(first.log, [{ ...signal, observedAt: now + DAY + 5 * minute, price: 5 }], now + DAY + 5 * minute);
   assert.equal(delayed.log.length, 1);
   assert.equal(delayed.log[0].current, 5);
   assert.equal(delayed.log[0].peak, 1);
@@ -237,9 +237,9 @@ test('the grace period allows a delayed final quote but excludes it from the 24h
 
 test('a rise through $1M records its first observed time and peak even after a reversal', () => {
   const first = trackSignals([], [signal], now);
-  trackSignals(first.log,[{...signal, marketCap: 2_000_000}],now + HOUR);
-  trackSignals(first.log,[{...signal, marketCap: 1_200_000}],now + 2 * HOUR);
-  const result = trackSignals(first.log,[{...signal, marketCap: 30_000}],now + DAY).log[0];
+  trackSignals(first.log,[{...signal, observedAt: now + HOUR, marketCap: 2_000_000}],now + HOUR);
+  trackSignals(first.log,[{...signal, observedAt: now + 2 * HOUR, marketCap: 1_200_000}],now + 2 * HOUR);
+  const result = trackSignals(first.log,[{...signal, observedAt: now + DAY, marketCap: 30_000}],now + DAY).log[0];
   assert.equal(result.peakCap,2_000_000);
   assert.equal(result.millionAt,now + HOUR);
   assert.equal(result.cap,30_000);

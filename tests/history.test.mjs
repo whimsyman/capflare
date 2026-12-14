@@ -255,3 +255,45 @@ test('pumpdata OHLC prices use the visible exchange rate and volume is already i
   const points = await fetchHistory({ ...token, pairAddress: null })
   assert.deepEqual(points.at(-1), { time: end, price: 100, open: 50, high: 100, low: 25, volume: 24 })
 })
+
+test('invalid activity, misaligned buckets and conflicting pool metadata are rejected', async t => {
+  const { fetchHistory } = await api(t)
+  const asset = { ...token, dex: 'raydium' }
+  const rows = [
+    candle((end - 3 * minute) / 1000, 1),
+    candle((end - minute) / 1000, 2),
+    candle((end - 2 * minute) / 1000 + 1, 9),
+    [...candle((end - 4 * minute) / 1000, 3).slice(0, 5), -2],
+    [...candle((end - 5 * minute) / 1000, 3).slice(0, 5), 0],
+  ]
+  let actualPool = 'other'
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ok({
+    meta: { base: { address }, pool: { address: actualPool } },
+    data: { attributes: { ohlcv_list: rows } },
+  }))
+  assert.deepEqual(await fetchHistory(asset), [])
+  actualPool = pairAddress
+  const prices = await fetchHistory(asset)
+  assert.deepEqual(prices.map(p => p.price), [1, 2])
+  assert.equal(prices.pairAddress, pairAddress)
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('a pump.fun mint suffix never substitutes token-wide trades for a known different DEX', async t => {
+  const { fetchHistory } = await api(t)
+  const fetch = t.mock.method(globalThis, 'fetch', async url => url.includes('geckoterminal')
+    ? new Response(null, { status: 404 }) : ok(backup(address)))
+  assert.equal((await fetchHistory({ ...token, dex: 'pumpswap' })).length, 2)
+  assert.deepEqual(await fetchHistory({ ...token, dex: 'raydium' }), [])
+  assert.equal(fetch.mock.callCount(), 3)
+})
+
+test('pumpdata excludes buckets with no SOL volume even when USD volume is missing', async t => {
+  const { fetchHistory } = await api(t)
+  t.mock.method(globalThis, 'fetch', async () => ok({ ...backup(address), candles: [
+    ...backup(address).candles,
+    [end - 3 * minute, 1, 2, 0.5, 1, 0],
+    [end - 4 * minute, 1, 2, 0.5, 1, -4, 21],
+  ] }))
+  assert.equal((await fetchHistory({ ...token, pairAddress: null })).length, 2)
+})

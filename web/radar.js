@@ -1,5 +1,6 @@
 import {evaluateSetup} from './setups.js';
 import {followSignals,stats} from './outcomes.js';
+import {isFreshQuote} from './freshness.js';
 
 const halfHour=30*60_000;
 // Keep short, same-pool histories for the 3-minute collector. Compact tuples
@@ -23,7 +24,7 @@ export function collectSetups(tokens,previous,now){
   const trails={},old=previous?.trails||{};
   for(const t of tokens) {
     t.setup=evaluateLive(t,old[t.id],[],now);
-    if(!t.pairAddress||!(t.price>0)||t.marketCap<5000||t.marketCap>2e6||t.liquidity<2500) continue;
+    if(!t.pairAddress||!isFreshQuote(t,now)||t.marketCap<5000||t.marketCap>2e6||t.liquidity<2500) continue;
     const points=prior(t,old[t.id]);
     points.push([t.observedAt,t.price,t.liquidity,t.volume.m5,t.marketCap]);
     trails[t.id]=[t.pairAddress,t.source,points.slice(-11)];

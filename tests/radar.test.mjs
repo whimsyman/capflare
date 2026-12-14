@@ -46,6 +46,21 @@ test('history is bounded to the same pool, source, and past thirty minutes',()=>
   assert.equal(evaluateLive({...t,source:'other'},trail,[],at).sampleCount,0);
   assert.equal(evaluateLive(t,trail,[],at+180_000).stage,'Excluded');
 });
+test('the cloud setup log and range ignore stale prices even after a successful scan',()=>{
+  const fresh=token();
+  const first=collectSetups([fresh],{},now);
+  const stale=token(now+DAY,{priceAt:now+DAY-3*minute,price:4});
+  const scan=collectSetups([stale],first.state,now+DAY);
+  assert.equal(stale.eligible,false);
+  assert.equal(stale.setup.stage,'Excluded');
+  assert.equal(scan.report.signals[0].current,1);
+  assert.equal(scan.report.stats.settled,0);
+  assert.equal(scan.state.trails[stale.id],undefined);
+  const late=collectSetups([token(now+DAY+6*minute)],scan.state,now+DAY+6*minute);
+  assert.equal(late.report.stats.missed,1);
+  assert.equal(late.report.stats.settled,0);
+  assert.equal(late.report.signals.length,2);
+});
 test('only Early qualifies for setup notifications, preserving watchlist danger alerts',()=>{
   const settings={enabled:true,mode:'setups',threshold:55,danger:true};
   const cooldowns=new Map();

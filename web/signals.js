@@ -1,9 +1,12 @@
 import { assess, changes, earlyFlow } from './flow.js';
+import { isFreshQuote } from './freshness.js';
 
 // Ratios use the previous *non-overlapping* five-minute intervals as a baseline.
 const clamp = x => Math.max(0, Math.min(x, 1));
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
+export const SIGNAL_GRACE = 5 * 60_000;
+export const multiples = [2, 5, 10, 100];
 export const defaults = {chain:'all', min:10_000, max:3_000_000, liquidity:3_000, age:0, score:0, positive:false};
 export const logThreshold = 70;
 
@@ -33,6 +36,7 @@ export function measure(token, now = Date.now(), previous = null) {
   const measured = {...token, observedAt:now, age, trades, buyShare, acceleration, parts,
     ...changes(token, now, previous)};
   Object.assign(measured, assess(measured));
+  if (!isFreshQuote(measured, now)) measured.eligible = false;
   const gross = parts.reduce((n, part) => n + part[1], 0);
   const deduction = Math.round(measured.riskScore * .35) + (change.m5 < -5 ? 15 : 0);
   measured.score = Math.max(0, Math.min(measured.eligible ? 100 : 54, gross - deduction));
@@ -56,30 +60,70 @@ export const groups = {
   fresh: t => t.age != null && t.age < DAY
 };
 
-// Keep a bounded local ledger, including unsuccessful observations. Never infer a
-// missing 24h endpoint or peak from another interval or a different asset.
-export function trackSignals(log, tokens, now) {
-  const lookup = new Map(tokens.map(t => [t.id, t]));
-  const kept = log.filter(e => now - e.start < 7 * DAY);
-  for (const e of kept) {
+// Each scan supplies one current quote per chain and address. If a batch
+// contains more than one, ignore stale data and keep the newest observation.
+export function freshQuotesById(tokens, now) {
+  const quotes = new Map();
+  for (const t of tokens) {
+    if (isFreshQuote(t, now) && t.observedAt > (quotes.get(t.id)?.observedAt ?? 0)) quotes.set(t.id, t);
+  }
+  return quotes;
+}
+
+// A provider timestamp can precede our observation. Only Jupiter's own
+// quotes use its update time, since other pools also carry Jupiter audits.
+export function quoteTime(t) {
+  const sourceTime = t.source === 'Jupiter' ? t.jupiter?.updatedAt : null;
+  return Math.min(t.observedAt, t.priceAt ?? t.observedAt, sourceTime ?? t.observedAt);
+}
+
+// Wallet enrichment can re-score a scan later without observing a new price.
+// Anchor the entry and every checkpoint to the quote, never to that callback.
+export function updateSignalWindows(log, tokens, now) {
+  const lookup = freshQuotesById(tokens, now);
+  for (const e of log) {
     const t = lookup.get(e.id);
-    if (!t || !t.price || e.final || now - e.start > DAY + 5 * 60_000) continue;
-    e.last = now;
+    if (!t) continue;
+    const at = t.observedAt;
+    const priceAt = quoteTime(t);
+    const elapsed = at - e.start;
+    if (priceAt > e.start + DAY + SIGNAL_GRACE) continue;
+    // The same observation cannot both close and start a window.
+    lookup.delete(e.id);
+    if (e.final || elapsed > DAY + SIGNAL_GRACE || at <= e.last ||
+        priceAt <= (e.lastPriceAt ?? e.last)) continue;
+    e.last = at;
+    e.lastPriceAt = priceAt;
     e.current = t.price;
     e.cap = t.marketCap;
-    if (now - e.start <= DAY) {
+    if (elapsed <= DAY) {
       e.peak = Math.max(e.peak, t.price);
+      e.low = Math.min(e.low ?? e.price, t.price);
       e.peakCap = Math.max(e.peakCap ?? e.entryCap, t.marketCap ?? 0);
-      if (e.entryCap < 1_000_000 && t.marketCap >= 1_000_000 && !e.millionAt) e.millionAt = now;
+      if (e.entryCap < 1_000_000 && t.marketCap >= 1_000_000 && !e.millionAt) e.millionAt = at;
+      e.hits ??= {};
+      for (const k of multiples) if (t.price >= k * e.price) e.hits[k] ??= at;
+      if (t.stage === 'Danger') e.dangerAt ??= at;
+      for (const minutes of [15, 60, 360]) {
+        const due = e.start + minutes * 60_000;
+        if (priceAt >= due && at <= due + SIGNAL_GRACE) (e.checkpoints ??= {})[minutes] ??= t.price;
+      }
     }
-    if (now - e.start >= DAY) e.final = true;
+    if (priceAt >= e.start + DAY) e.final = true;
   }
-  const recent = new Set(kept.filter(e => now - e.start <= DAY + 5 * 60_000).map(e => e.id));
-  const added = tokens.filter(t => !recent.has(t.id) && matches(t) && t.score >= logThreshold &&
+  return [...lookup.values()];
+}
+
+// Retain the original momentum-only ledger for existing callers.
+export function trackSignals(log, tokens, now) {
+  const kept = log.filter(e => now - e.start < 7 * DAY);
+  const available = updateSignalWindows(kept, tokens, now);
+  const added = available.filter(t => matches(t) && t.score >= logThreshold &&
     t.price > 0 && t.change.m5 > 0 && t.buys.m5 > 0 && t.sells.m5 > 0);
   const entries = added.map(t => ({
     id:t.id, chain:t.chain, address:t.address, symbol:t.symbol, image:t.image,
-    start:now, last:now, price:t.price, current:t.price, peak:t.price, entryCap:t.marketCap,
+    start:t.observedAt, last:t.observedAt, lastPriceAt:quoteTime(t),
+    price:t.price, current:t.price, peak:t.price, entryCap:t.marketCap,
     cap:t.marketCap, peakCap:t.marketCap, score:t.score
   }));
   return {log:[...entries, ...kept].slice(0, 400), added};

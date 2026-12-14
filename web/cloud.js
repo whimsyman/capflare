@@ -2,7 +2,7 @@
 // personally followed addresses leave the client for the collector.
 export const endpoint = 'https://ktxtutnhtgagjdiuooed.supabase.co/functions/v1/capflare-scan';
 export async function getReport() {
-  const r=await fetch(endpoint,{signal:AbortSignal.timeout(6500),credentials:'omit',referrerPolicy:'no-referrer'});
+  const r=await fetch(endpoint,{cache:'no-store',signal:AbortSignal.timeout(6500),credentials:'omit',referrerPolicy:'no-referrer'});
   if(!r.ok) throw new Error('Collector unavailable');
   const report=await r.json();
   if(report.version!==2||!report.asOf||!Array.isArray(report.signals)) throw new Error('Invalid report');

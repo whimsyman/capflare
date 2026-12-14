@@ -13,7 +13,8 @@ body:has(dialog[open]){overflow:hidden}
 button,a,input,select{color:inherit;font:inherit;letter-spacing:inherit}
 button,a{padding:0;border:0;background:none;text-decoration:none;cursor:pointer;transition:color .16s,border-color .16s,background-color .16s}
 button:disabled{cursor:default}
-a:focus-visible,button:focus-visible,tr:focus-visible,.chains:focus-within{outline:2px solid var(--lime);outline-offset:2px}
+a:focus-visible,button:focus-visible,tr:focus-visible,.chains:focus-within,summary:focus-visible,.plot:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+nav a:focus-visible,.tab:focus-visible,.leader:focus-visible,.set-market:focus-visible,tr[data-event]:focus-visible{outline-offset:-2px}
 .i,.brand svg{display:inline-block;vertical-align:middle;flex:none}
 .i{pointer-events:none}
 .wrap{width:min(92%,1510px);margin:0 auto}
@@ -385,7 +386,7 @@ dialog.method,dialog.details{width:min(565px,94vw)}
   .avatar{width:30px;height:30px}
   .metric{margin-top:auto}
   .avatar .chain{width:13px;height:13px}
-  .favorite{width:17px}
+  .favorite{width:28px;height:38px}
   .ledger td:first-child .id-text{width:94px}
   footer button{display:block;margin-bottom:8px}
   .credits{line-height:1.8}
@@ -404,7 +405,6 @@ dialog.method,dialog.details{width:min(565px,94vw)}
   .m5{display:none}
   .token{width:44%}
   .scorecol{width:14%}
-  th .down{display:none}
   th[aria-sort=ascending],th[aria-sort=descending]{color:var(--lime)}
   th[aria-sort=ascending] button:first-child,th[aria-sort=descending] button:first-child{color:inherit}
   .token>div{gap:7px}
@@ -437,8 +437,6 @@ dialog.method,dialog.details{width:min(565px,94vw)}
 .featured{width:51%}
 .metric{max-width:54%;white-space:nowrap}
 .metric.long{font-size:clamp(17px,1.56vw,27px)}
-.token .warn{margin-left:-9px}
-.token .warn>.i{display:block}
 @media(min-width:701px) and (max-width:940px){
   .spark{bottom:12%;height:42%;width:41%}
   .featured{width:68%}
@@ -453,7 +451,6 @@ dialog.method,dialog.details{width:min(565px,94vw)}
   .tab{padding:0 6px}
 }
 @media(max-width:700px){
-  .token .warn{display:none}
   .featured{width:54%}
   .metric.long{font-size:18px}
   .estimate{bottom:-10px;font-size:9px}

@@ -27,6 +27,9 @@ nav{gap:clamp(14px,1.85vw,34px)}
 #results .scorecol{color:#c9ced7}
 #results th.scorecol{color:var(--muted)}
 #results .market{font-weight:550}
+#results td.price{font-weight:600;letter-spacing:-.25px}
+#results td.priority .warn{margin-left:4px}
+.short-change,.short-score,.short-cap{display:none}
 .ledger-title,.detail-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .ledger-title{margin:0 0 12px}
 .ledger-title p{margin:0}
@@ -62,7 +65,7 @@ nav{gap:clamp(14px,1.85vw,34px)}
 .discord p{font-size:12px;margin:8px 0}
 #remove-hook{font-size:12px;color:var(--down)}
 @media(max-width:1320px){
-  #results .buys{display:none}
+  #results .buys,#results .open{display:none}
   #results .id-text{max-width:115px}
   #results .priority{width:12%}
   #results table .token>div{gap:11px}
@@ -76,6 +79,7 @@ nav{gap:clamp(14px,1.85vw,34px)}
   #results table td.token{padding-left:11px}
   #results .earlyScore .gauge{width:31px}
   #results .earlyScore .score{min-width:54px}
+  #results .scorecol{display:none}
   #results .id-text{max-width:98px}
   .stage{font-size:11px;padding:0 5px}
   #controls .tab{padding-inline:8px}
@@ -94,7 +98,6 @@ nav{gap:clamp(14px,1.85vw,34px)}
   nav{gap:15px}
   .header{gap:18px}
   #controls .tab{padding-inline:7px}
-  #results .scorecol{display:none}
   #results .token{width:22%}
   #results .priority{width:16%}
   #results .id-text{max-width:96px}
@@ -118,7 +121,6 @@ nav{gap:clamp(14px,1.85vw,34px)}
   .header{gap:14px}
   nav{gap:11px}
   nav a{font-size:12px}
-  #results .token .warn{display:none}
   .brand{font-size:21px}
 }
 @media(max-width:700px){
@@ -132,8 +134,17 @@ nav{gap:clamp(14px,1.85vw,34px)}
   #results .tablebox:not(.ledger) table th,#results .tablebox:not(.ledger) table td{padding-inline:4px}
   #results .tablebox:not(.ledger) table td.token{padding-left:9px}
   #results .tablebox:not(.ledger) table th.token{padding-left:32px}
-  #results .priority{width:21%}
-  #results .token{width:29%}
+  #results .priority{width:18%;text-align:center}
+  #results .token{width:28%}
+  #results .price{width:21%}
+  #results td.price{white-space:normal;overflow-wrap:anywhere}
+  #results .market{width:13%}
+  #results .short-cap{display:inline}
+  #results .cap-label,#results .m5{display:none}
+  .short-change,.short-score{color:var(--muted);font-weight:450;font-size:11px;letter-spacing:0;line-height:1.4;margin-top:3px}
+  .short-change{display:block}
+  #results th button{gap:1px;min-height:32px}
+  #results th .down{width:11px}
   #results .earlyScore{width:9%;text-align:center}
   #results .token>div{gap:6px!important}
   .ledger-title{align-items:flex-end}
@@ -153,37 +164,42 @@ nav{gap:clamp(14px,1.85vw,34px)}
   .details .large{height:240px}
 }
 @media(max-width:565px){
-  #results .m5{display:none}
-  #results .token{width:35%}
+  #results .tablebox:not(.ledger) .h1,#results .earlyScore{display:none}
+  #results .short-score{display:block}
+  #results .token{width:33%}
+  #results .price{width:26%}
   #results .priority{width:23%}
-  #results .earlyScore{width:11%}
-  #results .market{width:16%}
-  #results .stage{font-size:9px;padding:0 3px;line-height:18px;letter-spacing:-.15px}
-  #results th{font-size:10px}
-  #results .id-text b{font-size:11px}
+  #results .market{width:18%}
+  #results .stage{font-size:clamp(9px,2.6vw,11px);padding:0 3px;line-height:18px;letter-spacing:-.15px}
+  #results th{font-size:11px}
+  #results .id-text b{font-size:12px}
   #results .identity{gap:6px}
-  #results .market,#results .h1{font-size:11px}
-  #results th .down{display:none}
+  #results td.price,#results td.market{font-size:clamp(10px,2.9vw,12px)}
   #results .token .avatar{width:25px;height:25px}
   #results .token .id-text{max-width:calc(100% - 30px)}
   #results .token .id-text small{font-size:10px}
 }
 @media(max-width:435px){
-  #results .tablebox:not(.ledger) td.h1,#results .tablebox:not(.ledger) th.h1{display:none}
-  #results .earlyScore{width:15%}
-  #results .token{width:38%}
-  #results .priority{width:26%}
-  #results .market{width:21%;padding-right:10px!important}
+  #results .tablebox:not(.ledger) table td.token{padding-left:3px}
+  #results table .token>div{gap:3px!important}
+  #results .token .identity{gap:4px}
+  #results td.priority .warn{margin-left:2px}
+  #results td.priority .warn svg{width:12px}
+  #results .market{padding-right:7px!important}
   nav a{font-size:11.5px;gap:3px}
   .details .detail-actions .btn{font-size:11px}
 }
 @media(max-width:365px){
-  #results .tablebox:not(.ledger) .token .avatar{display:none}
-  #results .token .id-text{max-width:100%}
-  #results .earlyScore{width:14%}
-  #results .priority{width:29%}
-  #results .token{width:34%}
-  #results .market{width:23%}
+  #results .token .avatar{width:13px;height:13px}
+  #results .token .avatar>img,#results .token .avatar>span:first-child{display:none}
+  #results .token .avatar .chain{position:static}
+  #results .token .id-text{max-width:calc(100% - 17px)}
+  #results .price{width:27%}
+  #results .priority{width:25%}
+  #results .token{width:29%}
+  #results .market{width:19%}
+  #results th,.short-score,.short-change{font-size:10px}
+  #results .token .favorite{width:24px}
   nav a{font-size:10px}
   .details .detail-actions{flex-direction:column;gap:5px}
   .details .periods button{padding-inline:5px}

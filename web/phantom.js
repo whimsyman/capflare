@@ -1,26 +1,10 @@
+import {chains, solanaAddress} from './listings.js';
 import { esc, icon } from './ui.js';
 
 const home = 'https://capflare.justloofy.dev/';
 const handoff = home + '#phantom';
 export const phantomMobile = 'https://phantom.com/ul/browse/' + encodeURIComponent(handoff) +
   '?ref=' + encodeURIComponent(home);
-
-// Phantom's token pages and CAIP-19 identifiers, as listed on phantom.com/explore.
-// https://docs.phantom.com/phantom-deeplinks/other-methods/fungible
-const chains = new Map([
-  ['solana', ['solana', 'solana:101']], ['ethereum', ['ethereum', 'eip155:1']],
-  ['base', ['base', 'eip155:8453']], ['bsc', ['bnb', 'eip155:56']],
-  ['polygon', ['polygon', 'eip155:137']], ['hyperevm', ['hyperevm', 'eip155:999']],
-  ['robinhood', ['robinhood', 'eip155:4663']], ['arc', ['arc', 'eip155:5042']]
-]);
-const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function solanaAddress(text) {
-  if (typeof text !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(text)) return false;
-  let n = 0n;
-  for (const c of text) n = n * 58n + BigInt(alphabet.indexOf(c));
-  const zeroBytes = text.match(/^1*/)[0].length;
-  return zeroBytes + (n === 0n ? 0 : Math.ceil(n.toString(16).length / 2)) === 32;
-}
 
 const mobile = () => /Android|iPhone|iPod|iPad/i.test(globalThis.navigator?.userAgent || '') ||
   (globalThis.navigator?.platform === 'MacIntel' && globalThis.navigator?.maxTouchPoints > 1);

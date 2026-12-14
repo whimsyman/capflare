@@ -1,6 +1,9 @@
 // The public GET response is a small market report. Only the DB's scheduled
 // one-use ticket can trigger a scan. This function accepts no user portfolios.
 import postgres from 'npm:postgres@3.4.7';
+import {refreshListings} from './catalog.js';
+import {currentListings, listingTokens} from '../../../web/listings.js';
+import {reliableQuote} from '../../../web/freshness.js';
 import {fetchMarkets} from '../../../web/feed.js';
 import {fetchHistory} from '../../../web/history.js';
 import {measure, matches} from '../../../web/signals.js';
@@ -38,10 +41,13 @@ async function run(ticket:string) {
     const follow=activeEntries(history,start);
     const setupFollow=activeEntries(previous.radar?.log||[],start);
     const developing=(previous.radar?.keep||[]).filter(e=>e.until>start);
+    const directory=refreshListings(previous.phantom,start);
     const discovery=await fetchMarkets({
+      extra:directory.then(snapshot=>listingTokens(currentListings(snapshot))),
       watchlist:[...dueQuotes(active,start),...follow,...setupFollow,...developing],signal:AbortSignal.timeout(22_000)
     });
     const now=discovery.fetchedAt;
+    const phantom=await directory;
     phase='wallet activity';
     const tracker=createWalletTracker(previous.wallets);
     const report=await tracker.scan({tokens:discovery.tokens,signal:AbortSignal.timeout(15_000)}).catch(()=>null);
@@ -50,7 +56,8 @@ async function run(ticket:string) {
     const tokens=discovery.tokens.map(t=>{
       if (t.chain==='solana') t.wallet=report?.byMint?.[t.address]??null;
       return measure(t,now,saved.get(t.id));
-    });
+    }).filter(t=>reliableQuote(t,now));
+    if(!tokens.length) throw new Error('No current quotes');
     const {active:pending,archive}=splitCohort(updateCohort(active,tokens,now));
     const epoch=Math.floor(now/21_600_000);
     let model=previous.model;
@@ -80,7 +87,7 @@ async function run(ticket:string) {
     }
     const accumulated=(previous.accumulated||0)+archive.length;
     const summary={
-      version:2, started:previous.started||now, asOf:now, scheduleMinutes:3,
+      version:2, phantom, started:previous.started||now, asOf:now, scheduleMinutes:3,
       setups:radar.report,scannedTokens:tokens.length, matching:matching.length,counts,
       sources:discovery.sources,warnings:[...discovery.warnings,...(report?.warnings||(!report?['Wallet feed unavailable']:[]))].slice(0,6),
       observations:accumulated+pending.length,active:pending.length,
@@ -91,7 +98,7 @@ async function run(ticket:string) {
       stageStats:['Watch','Accelerating','Breakout'].map(stage=>({stage,...stats(log.filter(e=>e.stage===stage),now)}))
     };
     const marks=tokens.filter(t=>t.price>0 && t.marketCap>=1000).slice(0,450)
-      .map(t=>({asset:t.id,price:t.price,cap:t.marketCap}));
+      .map(t=>({asset:t.id,stamp:t.priceAt??t.observedAt,price:t.price,cap:t.marketCap}));
     // Use three spare GeckoTerminal requests per cycle for older chart points
     // preceding the first scanner quote. Never backfill outcomes or cap values.
     const checked=Object.fromEntries(Object.entries(previous.checked||{}).filter(([,until])=>Number(until)>now));
@@ -103,7 +110,7 @@ async function run(ticket:string) {
       checked[t.id]=now+(points.length?86_400_000:3_600_000);
       return points.map(p=>({asset:t.id,stamp:p.time,price:p.price}));
     }))).flat();
-    const state={radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
+    const state={phantom,radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
       log:log.map(({image,...e})=>e),samples:tokens.map(sample),wallets:tracker.serialize()};
     phase='persist';
     await sql.begin(async tx=>{
@@ -113,8 +120,8 @@ async function run(ticket:string) {
         where b.stamp<coalesce((select min(p.stamp) from capflare.prices p where p.asset=b.asset),${now})-60000
         on conflict do nothing`;
       await tx`insert into capflare.prices(asset,stamp,price,cap)
-        select asset,${now},price,cap from jsonb_to_recordset(${tx.json(marks)}::jsonb)
-        as marks(asset text,price double precision,cap double precision) on conflict do nothing`;
+        select asset,stamp,price,cap from jsonb_to_recordset(${tx.json(marks)}::jsonb)
+        as marks(asset text,stamp bigint,price double precision,cap double precision) on conflict do nothing`;
       await tx`delete from capflare.prices where stamp < ${now-90_000_000}`;
       if(archive.length) await tx`insert into capflare.history(samples) values(${tx.json(archive)})`;
       if(retrain) await tx`delete from capflare.history where recorded < now()-interval '60 days'`;

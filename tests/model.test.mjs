@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { updateCohort, dueQuotes, splitCohort, trainModel, predict,
   launchStudy, launchContext, fetchLaunch } from '../web/model.js'
 import { cells } from '../web/launch-study.js'
+import { labHTML } from '../web/lab.js'
 
 const DAY=86_400_000, MINUTE=60_000, T=Date.UTC(2026,0,1)
 const token = (id, overrides={}) => ({
@@ -18,7 +19,7 @@ test('cohorts include low scores, exclude invalid or unsafe entries and freeze f
   const rows=updateCohort([], [t, t, token('b',{eligible:false}), token('c',{stage:'Danger'}),
     token('d',{price:NaN}), token('e',{marketCap:9999}), token('f',{liquidity:2999})],T)
   assert.equal(rows.length,1)
-  assert.deepEqual(updateCohort(rows, [token('alpha',{...strong,price:2})],T+DAY-1),rows)
+  assert.deepEqual(updateCohort(rows, [token('alpha',{...strong,price:2,observedAt:T+DAY-1})],T+DAY-1),rows)
   assert.deepEqual(dueQuotes(rows,T+DAY-2*MINUTE),[])
   assert.deepEqual(dueQuotes(rows,T+DAY),[{chain:'solana',address:'alpha'}])
   assert.equal(trainModel(rows,T).summary.pending,1)
@@ -27,8 +28,8 @@ test('cohorts include low scores, exclude invalid or unsafe entries and freeze f
 
 test('24h exit uses the first timely mark after trading assumptions even if token loses eligibility',()=>{
   const start=updateCohort([],[token('a'),token('b'),token('c')],T)
-  const end=updateCohort(start,[token('a',{price:0.02}),token('b',{price:0.021}),
-    token('c',{price:0.002,eligible:false,stage:'Danger'})],T+DAY)
+  const end=updateCohort(start,[token('a',{price:0.02,observedAt:T+DAY}),token('b',{price:0.021,observedAt:T+DAY}),
+    token('c',{price:0.002,eligible:false,stage:'Danger',observedAt:T+DAY})],T+DAY)
   const {active,archive}=splitCohort(end)
   assert.equal(active.length,0)
   assert.equal(archive.length,3)
@@ -36,7 +37,7 @@ test('24h exit uses the first timely mark after trading assumptions even if toke
   assert.equal(end[2].net,0.2*0.99**2)
   assert.deepEqual(dueQuotes(end,T+DAY),[])
   assert.equal(trainModel(end,T+2*DAY).summary.positives,1)
-  assert.equal(updateCohort(end,[token('a')],T+DAY+MINUTE).length,4)
+  assert.equal(updateCohort(end,[token('a',{observedAt:T+DAY+MINUTE})],T+DAY+MINUTE).length,4)
   assert.deepEqual(updateCohort(end,[], T+61*DAY),[])
 })
 
@@ -44,13 +45,40 @@ test('retry through minute 15, then record missing instead of inventing a return
   const row=updateCohort([],[token('a')],T)
   const retry=updateCohort(row,[],T+DAY)
   assert.equal(splitCohort(retry).active.length,1)
-  assert.ok(updateCohort(retry,[token('a')],T+DAY+15*MINUTE)[0].net>0)
-  const late=updateCohort(retry,[token('a',{price:100})],T+DAY+16*MINUTE)
+  assert.ok(updateCohort(retry,[token('a',{observedAt:T+DAY+15*MINUTE})],T+DAY+15*MINUTE)[0].net>0)
+  const late=updateCohort(retry,[token('a',{price:100,observedAt:T+DAY+16*MINUTE})],T+DAY+16*MINUTE)
   assert.equal(late[0].net,null)
   const {summary}=trainModel(late,T+2*DAY)
   assert.equal(summary.missing,1)
   assert.equal(summary.labeled,0)
   assert.equal(summary.coverage,0)
+})
+
+test('cohort windows use observed prices and reject stale, replayed and premature provider marks',()=>{
+  const due=T+DAY
+  const rows=updateCohort([], [token('a'),token('b',{source:'Jupiter',staleFlow:true}),
+    token('c',{observedAt:undefined}),token('d',{priceAt:T-10*MINUTE})],T+5000)
+  assert.equal(rows.length,1)
+  assert.equal(rows[0].start,T)
+  for(const patch of [{observedAt:due-1},{priceAt:due-1},{observedAt:due+2000},
+    {source:'Jupiter',jupiter:{updatedAt:due-1}},
+    {observedAt:undefined},{source:'Jupiter',staleFlow:true}]) {
+    assert.deepEqual(updateCohort(rows,[token('a',{observedAt:due,price:.04,...patch})],due+1000),rows)
+  }
+  const closed=updateCohort(rows,[token('a',{observedAt:due,price:.03,
+    source:'DEX Screener',jupiter:{updatedAt:due-10*MINUTE}})],due+5000)
+  assert.equal(closed[0].end,due)
+  assert.equal(closed[0].net,3*.99**2)
+  assert.deepEqual(updateCohort(closed,[token('a',{observedAt:due})],due+6000),closed)
+})
+
+test('validation counts use the same evaluation even when the collector has since added entries',()=>{
+  const rows=updateCohort([], [token('a'),token('b')],T)
+  const model=trainModel(rows,T)
+  const html=labHTML({model,observations:302,active:120,started:T})
+  assert.match(html,/2 entries at evaluation/)
+  assert.match(html,/In progress<\/span><b[^>]*>2<\/b>/)
+  assert.match(html,/302 entries since/)
 })
 
 // Artificial unit-test data only. Each day includes two risk groups whose
@@ -61,8 +89,8 @@ function history() {
     const now=T+day*DAY, entries=[], exits=[]
     for(let i=0;i<100;i++) {
       const id=day+'-'+i
-      entries.push(token(id,i<30 ? strong : {}))
-      exits.push(token(id,{price:i<15 || i>=97 ? 0.025 : 0.009}))
+      entries.push(token(id,{observedAt:now,...(i<30 ? strong : {})}))
+      exits.push(token(id,{observedAt:now+DAY,price:i<15 || i>=97 ? 0.025 : 0.009}))
     }
     const cohort=updateCohort([],entries,now)
     rows.push(...updateCohort(cohort,exits,now+DAY))
