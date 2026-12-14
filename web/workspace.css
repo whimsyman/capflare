@@ -61,6 +61,9 @@ main.wrap{min-height:calc(100dvh - 190px)}
 #leaders:not(:empty){display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,29%);gap:16px;margin-bottom:22px}
 .spotlight,.highlights{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px}
 .spotlight{position:relative;padding:0 19px 12px;container-type:inline-size}
+.spot-unavailable{min-height:185px;display:grid;place-content:center;text-align:center;padding:28px 10px 18px;overflow-wrap:anywhere}
+.spot-unavailable p{max-width:380px;margin:7px auto}
+.picks .pick-id .pick-contract{font:10px/1.25 var(--mono);margin-top:3px;color:#c6bcff}
 .spotlight:only-child{grid-column:1/-1;padding-bottom:0}
 .spotlight.shimmer{min-height:clamp(320px,39dvh,400px)}
 .highlights.shimmer{min-height:60px}
@@ -185,9 +188,10 @@ main.wrap{min-height:calc(100dvh - 190px)}
   .spot-asset .avatar{width:29px;height:29px}
   .spot-asset b,.spot-value b{font-size:15px;letter-spacing:-.3px}
   .spot-asset small,.spot-value small{font-size:10px}
+  .spot-venue{display:none}
   .spot-value{display:block;text-align:right;font-size:11px}
   .spot-value b{display:block;margin:0}
-  .spot-value small{margin-left:4px}
+  .spot-value small{display:block;line-height:1.15}
   .spot-controls button{width:33px}
   .spotlight .plot-tools{padding-right:143px}
   .spotlight .zoom{order:1}
@@ -203,6 +207,7 @@ main.wrap{min-height:calc(100dvh - 190px)}
 @container (max-width:315px){
   .spot-controls button{width:30px}
   .spot-head .fold{margin-left:0}
-  .spot-head .avatar,.spot-asset small{display:none}
+  .spot-head .avatar{display:none}
+  .spot-asset .spot-contract{font-size:9px;white-space:normal;overflow-wrap:anywhere}
   .spotlight .plot-mode button{padding-inline:6px}
 }

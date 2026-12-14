@@ -2,6 +2,7 @@
 // one-use ticket can trigger a scan. This function accepts no user portfolios.
 import postgres from 'npm:postgres@3.4.7';
 import {refreshListings} from './catalog.js';
+import {backfillCandidates} from './backfill.js';
 import {currentListings, listingTokens} from '../../../web/listings.js';
 import {reliableQuote} from '../../../web/freshness.js';
 import {fetchMarkets} from '../../../web/feed.js';
@@ -110,13 +111,12 @@ async function run(ticket:string) {
     // Use three spare GeckoTerminal requests per cycle for older chart points
     // preceding the first scanner quote. Never backfill outcomes or cap values.
     const checked=Object.fromEntries(Object.entries(previous.checked||{}).filter(([,until])=>Number(until)>now));
-    const liquid=matching.filter(t=>t.pairAddress && !checked[t.id] && t.age>600_000 &&
-      (t.age<86_400_000 || t.eligible)).sort((a,b)=>b.volume.h1-a.volume.h1);
-    const picks=[...new Set([liquid.find(t=>t.chain!=='solana'),...liquid].filter(Boolean))].slice(0,3);
+    const picks=backfillCandidates(tokens,matching,listed,checked);
     const older=(await Promise.all(picks.map(async t=>{
       const points=await fetchHistory(t,{hours:24,geckoOnly:true}).catch(()=>[]);
       checked[t.id]=now+(points.length?86_400_000:3_600_000);
-      return points.map(p=>({asset:t.id,stamp:p.time,price:p.price,pool:t.pairAddress,source:'GeckoTerminal'}));
+      return points.filter(p=>!t.createdAt || p.time>=t.createdAt).map(p=>({
+        asset:t.id,stamp:p.time,price:p.price,pool:t.pairAddress,source:'GeckoTerminal'}));
     }))).flat();
     const state={phantom,radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
       log:log.map(({image,...e})=>e),samples:tokens.map(sample),wallets:tracker.serialize()};
@@ -125,7 +125,7 @@ async function run(ticket:string) {
       if(older.length) await tx`insert into capflare.prices(asset,stamp,price,pool,source)
         select b.asset,b.stamp,b.price,b.pool,b.source from jsonb_to_recordset(${tx.json(older)}::jsonb)
         as b(asset text,stamp bigint,price double precision,pool text,source text)
-        where b.stamp<coalesce((select min(p.stamp) from capflare.prices p where p.asset=b.asset),${now})-60000
+        where b.stamp<coalesce((select min(p.stamp) from capflare.prices p where p.asset=b.asset and p.pool=b.pool),${now})-60000
         on conflict do nothing`;
       await tx`insert into capflare.prices(asset,stamp,price,cap,pool,source)
         select asset,stamp,price,cap,pool,source from jsonb_to_recordset(${tx.json(marks)}::jsonb)

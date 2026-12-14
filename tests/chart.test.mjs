@@ -221,3 +221,88 @@ test('viewport transfers style and zoom but copies inspection only for a focused
   copyViewport(source, target)
   assert.equal(target.dataset.inspectedTime, String(at(2)))
 })
+
+function spotlightSurface() {
+  const root = { querySelector: () => null, replaceChildren() { this.innerHTML = '' } }
+  return { root, spot: createSpotlight(root, () => '') }
+}
+
+function listing(marker, patch = {}) {
+  // Both mints deliberately share the first five and final four characters.
+  const address = 'zK42Z' + marker.repeat(34) + 'pump'
+  return {
+    ...market, chain: 'solana', id: 'solana:' + address, address, dex: 'pumpswap',
+    symbol: 'DOOMSDAY', change: { m5: 2, h1: 8, h6: 5, h24: 6.5 },
+    volume: { h1: 3000, m5: 50 }, eligible: false, ...patch,
+  }
+}
+
+test('a direct mint selection survives missing rows, namesakes and changed ranking order', () => {
+  const a = listing('a'), b = listing('b', { symbol: 'Doomsday', price: 3 })
+  const { root, spot } = spotlightSurface()
+  spot.render([b, a], false, a.id)
+  assert.equal(spot.id, a.id)
+  assert.match(root.innerHTML, /Solana · zK42Za…aapump/)
+  assert.match(root.innerHTML, /pick-contract">zK42Zb…bbpump/)
+  assert.ok(root.innerHTML.includes('title="Solana · ' + a.address))
+  spot.range(24)
+  spot.render([b], false, b.id)
+  assert.equal(spot.id, a.id)
+  assert.match(root.innerHTML, /spot-unavailable/)
+  assert.match(root.innerHTML, /Solana · zK42Za…aapump/)
+  assert.ok(root.innerHTML.includes('data-highlight="' + b.id + '"'))
+  assert.doesNotMatch(root.innerHTML, /data-plot=|class="spot-value"/)
+  spot.render([])
+  assert.match(root.innerHTML, /spot-unavailable/)
+  spot.render([b, a])
+  assert.equal(spot.hours, 24)
+  assert.ok(root.innerHTML.includes('data-plot="' + a.id + '"'))
+  spot.render([b])
+  spot.pick(b.id)
+  spot.render([b])
+  assert.equal(spot.id, b.id)
+  assert.ok(root.innerHTML.includes('data-plot="' + b.id + '"'))
+  assert.doesNotMatch(root.innerHTML, /spot-unavailable/)
+})
+
+test('a namesake never silently replaces even an automatically selected spotlight', () => {
+  const a = listing('a'), b = listing('b')
+  const { root, spot } = spotlightSurface()
+  spot.render([a])
+  spot.render([b])
+  assert.equal(spot.id, a.id)
+  assert.match(root.innerHTML, /spot-unavailable/)
+  spot.reset()
+  spot.render([b])
+  assert.equal(spot.id, b.id)
+})
+
+test('explicit selection stays unavailable when another market remains, even on first render', () => {
+  const a = listing('a'), other = listing('b', { symbol: 'OTHER' })
+  const { root, spot } = spotlightSurface()
+  spot.pick(a.id)
+  spot.render([other], true)
+  assert.equal(spot.id, a.id)
+  assert.match(root.innerHTML, /spot-unavailable/)
+  assert.ok(root.innerHTML.includes('data-highlight="' + other.id + '"'))
+  assert.doesNotMatch(root.innerHTML, /data-plot=/)
+})
+
+test('rolling returns require a complete period as of the provider timestamp', () => {
+  for (const [hours, expected] of [[1 / 12, '+2%'], [1, '+8%'], [6, '+5%'], [24, '+6.5%']]) {
+    const { root, spot } = spotlightSurface()
+    const t = listing('a', { createdAt: now - hours * 3_600_000, priceAt: now - 1 })
+    spot.pick(t.id)
+    spot.range(hours)
+    spot.render([t])
+    const header = () => root.innerHTML.split('class="spot-value"')[1].split('</div>')[0]
+    assert.match(header(), /—/)
+    assert.doesNotMatch(header(), /%/)
+    spot.render([{ ...t, priceAt: now }])
+    assert.ok(header().includes(expected))
+  }
+  const recent = listing('b', { age: 15 * minute })
+  assert.equal(leaders([recent]).some(p => p.label === 'Rising · 1h'), false)
+  assert.equal(leaders([recent], true)[0].label, 'Price · USD')
+  assert.doesNotMatch(leaders([recent], true)[0].display, /%/)
+})

@@ -48,3 +48,38 @@
   .match .match-quote{font-size:12px}
   .quote-info code{font-size:10.5px}
 }
+
+/* Contract identities stay readable even when a ticker is shared. */
+.contract-line{display:flex;align-items:center;gap:7px;margin-top:6px;color:var(--muted);font-size:11px}
+.contract-line code,.contract-choice code,.match code,.match-id,.other-mints code,.id-text .mint-hint{font:11px/1.5 var(--mono);letter-spacing:0}
+.contract-line code,.contract-choice code,.match code{overflow-wrap:anywhere;min-width:0;color:#b9c6db}
+.contract-line code{user-select:all}
+.contract-line .copybtn{flex:none;width:25px;height:25px}
+.contract-choice{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;width:100%;border:1px solid var(--stroke);border-radius:10px;gap:9px 12px;text-align:left;padding:14px;margin:10px 0;background:#0d1320}
+.contract-choice:hover,.contract-choice:focus-visible{background:var(--lift);border-color:var(--accent)}
+.contract-choice strong,.contract-choice small{display:block}
+.contract-choice small,.contract-choice .i,.match-id{color:var(--muted)}
+.contract-choice code,.match code,.match-id{grid-column:1/-1;text-align:left}
+.contract-choice b{font-size:16px}
+.id-text .mint-hint{color:#bab0ff;font-size:10px}
+.match .mint-hint,.detail-top .mint-hint{display:none}
+#matches .match{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 10px;padding:11px 8px}
+#matches .identity{min-width:0;max-width:100%}
+#matches .match-id{margin-left:46px}
+#matches .match:has(.match-id){row-gap:0}
+#matches .same-name{color:var(--warn);margin:0 0 12px}
+.other-mints{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;font-size:12px;line-height:1.5;color:#d5ceff;background:#a59bff0d;border:1px solid #a59bff30;border-radius:8px;padding:7px 11px;margin-top:10px}
+.other-mints button{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:26px;color:var(--accent)}
+.other-mints b{color:var(--fg);font-weight:550}
+.other-mints .mint-choice{font-weight:550;color:#d5ceff;border-top:1px solid #a59bff30;width:100%;padding-top:6px;text-align:left}
+.other-mints button:hover b,.other-mints button:hover{color:white;text-decoration:underline}
+.setup-card .other-mints{margin:12px 16px 0}
+@media(max-width:460px){
+  #matches .match{padding-inline:1px}
+  .contract-choice{padding:12px;column-gap:7px}
+  .contract-choice b{font-size:14px}
+  .contract-choice small{font-size:10px}
+  .contract-line code,.contract-choice code,.match code{font-size:10.5px}
+  .other-mints{display:grid;justify-items:start;gap:2px}
+  #market-scope button{font-size:11px}
+}

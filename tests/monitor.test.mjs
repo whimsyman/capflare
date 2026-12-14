@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSeries} from '../web/plots.js';
 import {createMonitor} from '../web/monitor.js';
+import {comparison,reliableQuote} from '../web/freshness.js';
 import {measure} from '../web/signals.js';
 import {activeEntries,alertState,followSignals,stats,priority} from '../web/outcomes.js';
 import {DAY,HOUR,defaults} from '../web/signals.js';
@@ -197,6 +198,79 @@ test('a cached priority response cannot re-date or roll back a fresher market sn
   }
   assert.equal(feed.fastCount,0);
   assert.equal(feed.fastFailed,true);
+});
+
+const mint='zK42Z'+'1'.repeat(34)+'pump';
+const sol='So11111111111111111111111111111111111111112';
+function solanaMarket(at,patch={}){
+  return measure({...asset,chain:'solana',address:mint,id:'solana:'+mint,source:'Jupiter',
+    price:.0189,priceAt:at,jupiter:{updatedAt:at},...patch},at);
+}
+function solanaDex(at){
+  return Response.json([{chainId:'solana',baseToken:{address:mint,symbol:'TEST'},
+    pairAddress:sol,priceUsd:.0007697,liquidity:{usd:10000},marketCap:46000}],
+    {headers:{date:new Date(at).toUTCString()}});
+}
+
+test('provider switches compare the same mint in both directions without blending statistics',async t=>{
+  t.mock.method(Date,'now',()=>start);
+  const feed=monitor(),prior=solanaMarket(start-15_000);
+  let dex=true;
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url.includes('/tokens/v1/'))return dex?solanaDex(start-5000):Response.json([]);
+    if(url.includes('/tokens/v2/search'))return Response.json([{id:mint,usdPrice:.0189,
+      mcap:980000,updatedAt:new Date(start).toISOString()}]);
+    return Response.json({});
+  });
+  const [poolQuote]=await feed.fast([prior],[],prior,defaults);
+  assert.deepEqual(poolQuote.reference,{source:'Jupiter',at:start-15_000,price:.0189});
+  assert.equal(poolQuote.price,.0007697);
+  assert.equal(poolQuote.marketCap,46000);
+  assert.equal(comparison(poolQuote).conflict,true);
+  assert.equal(reliableQuote(poolQuote),false);
+  dex=false;
+  const [fallback]=await feed.fast([poolQuote],[],poolQuote,defaults);
+  assert.deepEqual(fallback.reference,{source:'DEX Screener',at:start-5000,price:.0007697});
+  assert.equal(fallback.source,'Jupiter');
+  assert.equal(fallback.marketCap,980000);
+  assert.equal(reliableQuote(fallback),false);
+});
+
+test('a direct, time-aligned reference wins over a previous provider price',async t=>{
+  t.mock.method(Date,'now',()=>start);
+  const feed=monitor(),prior=solanaMarket(start-15_000);
+  t.mock.method(globalThis,'fetch',async url=>url.includes('/tokens/v1/')?solanaDex(start):
+    Response.json({[sol]:{blockId:1000},[mint]:{blockId:995,usdPrice:.00077}}));
+  const [row]=await feed.fast([prior],[],prior,defaults);
+  assert.equal(row.reference.price,.00077);
+  assert.equal(row.reference.block,995);
+  assert.equal(reliableQuote(row),true);
+});
+
+test('an older cross-provider response checks the retained primary without re-dating it',async t=>{
+  t.mock.method(Date,'now',()=>start);
+  const feed=monitor(),prior=solanaMarket(start-5000);
+  t.mock.method(globalThis,'fetch',async url=>url.includes('/tokens/v1/')?solanaDex(start-20_000):Response.json({}));
+  const [row]=await feed.fast([prior],[],prior,defaults);
+  assert.equal(row.source,'Jupiter');
+  assert.equal(row.observedAt,prior.observedAt);
+  assert.equal(row.price,prior.price);
+  assert.equal(row.reference.at,start-20_000);
+  assert.equal(reliableQuote(row),false);
+});
+
+test('same-provider, mismatched-contract and stale primary quotes cannot become references',async t=>{
+  t.mock.method(Date,'now',()=>start);
+  const feed=monitor(),current=solanaMarket(start);
+  t.mock.method(globalThis,'fetch',async url=>url.includes('/tokens/v1/')?solanaDex(start):Response.json({}));
+  for(const patch of [{address:mint.replace('Z','z')},{chain:'base'},{source:'DEX Screener'},
+    {priceAt:start-91_000},{priceAt:start-121_000},{jupiter:{updatedAt:start-180_000}}]){
+    const prior=solanaMarket(start-15_000,patch);
+    // Only the open contract is requested, even if a cached row has an inconsistent ID.
+    const [row]=await feed.fast([prior],[],current,defaults,true);
+    assert.equal(row.reference,undefined);
+    assert.equal(reliableQuote(row),true);
+  }
 });
 
 test('full scans preserve newer priority prices and only retain missing watched quotes until expiry',async t=>{

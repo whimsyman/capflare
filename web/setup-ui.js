@@ -46,7 +46,7 @@ export function setupDetail(t,entry){
   </section>`;
 }
 
-function card(t,entry,{identity,star}){
+function card(t,entry,{identity,star,alternatives=()=>''}){
   const id=esc(t.id),s=t.setup;
   const age=entry?esc(ageText(Math.max(0,Date.now()-entry.start))):'';
   const demand=s.trades==null?'No trade counts':fmt(t.buys.m5,0)+' buys · '+fmt(t.sells.m5,0)+' sells';
@@ -55,6 +55,7 @@ function card(t,entry,{identity,star}){
     <div class="set-head">${star(t)}<button data-open="${id}">${identity(t,true)}</button>
       ${label(s)}<span class="evidence" title="This score measures activity. It cannot predict the chance of a gain."><span>Evidence <b>${s.score}<small>/100</small></b></span>
         <span class="evidence-track" aria-hidden="true"><i style="width:${s.score}%"></i></span></span></div>
+    ${alternatives(t)}
     <button class="set-market" data-open="${id}" title="View ${esc(t.symbol)} market details">
       ${metric('Price',price(t.price),percent(t.change.m5)+' · 5m')}
       ${metric('Market cap',money(t.marketCap),money(t.liquidity)+' liquidity')}

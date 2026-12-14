@@ -1,6 +1,6 @@
 // Market chart. Keep drawing coordinates independent of CSS pixels. Dates,
 // labels, last price and the cursor all use the same visible time domain.
-import {esc,price,money,icon} from './ui.js';
+import {esc,price,money,pct,icon} from './ui.js';
 
 const W=960,H=320,edge=12;
 const numeric=(value,places)=>value.toLocaleString('en-US',{maximumSignificantDigits:places});
@@ -119,7 +119,7 @@ export function renderChart(el,{series,bars,metric,hours,id,loading,conflict,red
   const sources=[...new Set(points.map(p=>short(p.source)))].join(' + ');
   const {drawing,gaps,ticks}=priceDrawing(view,'sweep'+id);
   const age=series.end-end;
-  const clipped=!empty && (start-series.start>Math.max(step*1.2,hours*360000) || age>step*2);
+  const clipped=!empty && (series.young || start-series.start>Math.max(step*1.2,hours*360000) || age>step*2);
   const observations=points.filter(p=>!p.idle).length;
   const precision=ticks.length && new Set(ticks.map(v=>formatter(cap,v))).size<ticks.length?8:6;
   const format=value=>formatter(cap,value,precision);
@@ -129,11 +129,13 @@ export function renderChart(el,{series,bars,metric,hours,id,loading,conflict,red
   const quiet=prior && prior.time<series.start;
   const interval=step<60_000?step/1000+'s':step/60_000+'m';
   const count=observations===1?'1 observation':observations+' observations';
-  const summary=[sources,estimated?'≈ USD':'',candles?interval+' candles':observations<=8?count:'',
+  const since=series.basis?.sinceFirstClose && !empty;
+  const summary=[since?pct(series.basis.change)+' since first close':'',sources,estimated?'≈ USD':'',candles?interval+' candles':observations<=8?count:'',
     quiet?'Last trade '+stamp(prior.time,true,true):'',
     zoom>1?'Zoom '+numeric(zoom,2)+'×':clipped?'Partial range':'',gaps&&!candles?'Dashed gaps':'',
     conflict?'Quote excluded':!series.fresh?'Quote expired':''].filter(Boolean).join(' · ');
-  const explanation=[estimated?bars.source:'',gaps?'Only recorded observations can be inspected.':'',
+  const explanation=[since?'Latest quote compared with the first available 5m pool close at '+stamp(series.basis.time,false,true)+'.':'',
+    estimated?bars.source:'',gaps?'Only recorded observations can be inspected.':'',
     points.some(p=>p.idle)?'Flat intervals include confirmed minutes without trades.':'',
     'Prices from the chart and the current quote can differ.'].filter(Boolean).join(' ');
   const description=empty?'No '+title.toLowerCase()+' history':title+' · '+windowLabel+' · '+summary+

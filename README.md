@@ -16,7 +16,13 @@ Check your file against `SHA256SUMS.txt` in the release. The web scanner is avai
 
 ## Compare a token with Phantom
 
-Scanner and Setups start with **Phantom Explore**. The collector samples the first two [Solana directory](https://phantom.com/explore/solana) pages and the first Ethereum, Base and BNB Chain pages roughly every nine minutes. Only a matching network and contract qualify. The directory expires after 45 minutes if updates fail. **All markets** opens the wider scanner. The watchlist, exact-contract lookup, wallet activity and historical performance remain independent of this display filter.
+The web Scanner and Setups start with **Phantom Explore · US**. The collector samples the first two [Solana directory](https://phantom.com/explore/solana) pages and the first Ethereum, Base and BNB Chain pages roughly every nine minutes. Only a matching network and contract qualify. The directory expires after 45 minutes if updates fail. **All markets** opens the wider scanner. The watchlist, exact-contract lookup, wallet activity and historical performance remain independent of this display filter.
+
+The US view excludes known Solana xStocks and Ondo equity mints under [Phantom’s published regional rules](https://help.phantom.com/articles/feature-availability-by-region-36291719105299). The [reviewed contract snapshot](web/us-exclusions.js) comes from [Bitquery](https://github.com/bitquery/tokenized-stocks-api/tree/61d5601b57fe9ad865f3517e4795cc782b954dfc). Run `node scripts/update-us-exclusions.mjs --check` to verify the pinned data. New issuances and additional restrictions may be missing. Phantom [keeps wallet visibility criteria private](https://help.phantom.com/articles/51665009279251), so search results can differ from the extension.
+
+Paste a public Phantom token link or full address into Search. Name searches include all market sizes. For identical names and tickers on the same network, compare the mints and prices in public directory order. **Show only this contract in scanner & setups** saves a local choice for that name, ticker and network. Clear it in the token view or **Data sources**. A missing quote never causes a saved choice to switch to a different token. Exact links of the form `#token/solana/<mint>` open the 24h chart.
+
+For pools younger than a day, the 24h price view uses the first completed five-minute close in the pool’s launch interval when available. The label **since first close** distinguishes this return from a full day. Candlesticks retain the actual launch wick. The collector reserves one of its three historical price requests for an eligible new same-name listing when available. Those prices are used only for the matching pool’s chart.
 
 Check the full address in token details and use **Open in Phantom** to compare the same network and contract. [Phantom can group assets by ticker](https://help.phantom.com/articles/understand-asset-pages-in-phantom-52633747656211). A public listing does not ensure identity verification, [a wallet price](https://help.phantom.com/articles/why-some-tokens-in-phantom-don-t-show-a-price-or-can-t-be-swapped-4406389241107) or the ability to swap.
 
@@ -36,7 +42,7 @@ The [screening rules](web/setups.js) score buy demand (25), volume pace (20), pa
 
 ## Find early activity
 
-1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The default range is $10K–$3M with $3K or more in liquidity.
+1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The web scanner starts at $10K with $3K or more in liquidity. Phantom Explore has no default upper cap. All markets starts with a $3M maximum.
 2. Compare **Early** with **Momentum**. Early gives weight to growth in participation and liquidity, unusual volume and buy pressure while the price can still be flat. Momentum rewards strength already visible in the price. Both scores are rule-based rankings. Neither is a probability.
 3. Open a token to inspect the [score components](web/flow.js), risk deductions, trading activity, chain and address. Risk checks include thin or falling liquidity, concentrated holdings, authority settings, suspicious turnover, a lack of sells, sampled developer sales and closely timed wallet activity where data is available.
 4. Select a highlight or a row’s chart icon to change the scanner chart. Open a row for a larger chart, pool activity and risk checks. Use **5m**, **1h**, **6h** or **24h** to change the period. The chart fits the available history. Move the pointer, touch the plot or use the arrow keys to inspect a recorded value. Zoom with + and −, then move through time with the arrows or reset the zoom.

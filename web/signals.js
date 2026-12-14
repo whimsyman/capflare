@@ -8,6 +8,9 @@ export const DAY = 24 * HOUR;
 export const SIGNAL_GRACE = 5 * 60_000;
 export const multiples = [2, 5, 10, 100];
 export const defaults = {chain:'all', min:10_000, max:3_000_000, liquidity:3_000, age:0, score:0, positive:false};
+// Discovery in Phantom Explore has no default upper cap. Keep the original
+// cap for the independent micro-cap scanner and its historical baselines.
+export const scannerDefaults = phantom => ({...defaults,max:phantom?null:defaults.max});
 export const logThreshold = 70;
 
 export function measure(token, now = Date.now(), previous = null) {
@@ -49,7 +52,7 @@ export function measure(token, now = Date.now(), previous = null) {
 }
 
 export function matches(t, f = defaults) {
-  return t.marketCap > 0 && t.marketCap >= f.min && t.marketCap <= f.max &&
+  return t.marketCap > 0 && t.marketCap >= f.min && (f.max===null || t.marketCap <= f.max) &&
     (f.chain === 'all' || t.chain === f.chain) && (t.liquidity ?? 0) >= f.liquidity &&
     (!f.age || t.age != null && t.age <= f.age * HOUR) &&
     t.score >= f.score && (!f.positive || t.change.m5 > 0) &&

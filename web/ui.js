@@ -57,7 +57,7 @@ export const factor = n => n == null ? '—' : fmt(n)+'×';
 export const pct = n => n == null ? '—' : (n>0?'+':'') + fmt(n, Math.abs(n)<1?2:1) + '%';
 export const percent = n => '<span class="'+(n>0?'up':n<0?'negative':'muted')+'">'+pct(n)+'</span>';
 export const ageText = ms => ms==null?'—':ms<60_000?'<1m':ms<3600_000?Math.floor(ms/60_000)+'m':ms<86400_000?Math.floor(ms/3600_000)+'h':Math.floor(ms/86400_000)+'d';
-export const short = address => esc(address.slice(0,5))+'…'+esc(address.slice(-4));
+export const short = address => esc(address.slice(0,6))+'…'+esc(address.slice(-7));
 export const dateTime = time => new Date(time).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 export const copy = t => '<button class="copybtn" title="Copy token address" aria-label="Copy address for '+esc(t.symbol)+'" data-copy="'+esc(t.address)+'">'+icon('copy',14)+'</button>';
 export const scoreBadge = n => '<span class="score '+(n>=70?'high':n>=45?'mid':'')+'"><strong>'+n+'</strong><span class="gauge"><span style="width:'+n+'%"></span></span></span>';

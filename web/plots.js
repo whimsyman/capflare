@@ -20,7 +20,8 @@ function timeLabel(ms,day=false,seconds=false){
 const quoteTime=t=>t.priceAt ?? t.observedAt;
 const provider=(t,metric)=> (metric==='cap'?t.capSource:t.priceSource) || t.source;
 const positive=v=>Number.isFinite(v)&&v>0;
-const sameAsset=(t,p)=>(!p.id || p.id===t.id) && (p.pairAddress===undefined || p.pairAddress===t.pairAddress);
+const sameAsset=(t,p)=>(!p.id || p.id===t.id) && (!p.address || p.address===t.address) &&
+  (!p.chain || p.chain===t.chain) && (p.pairAddress===undefined || p.pairAddress===t.pairAddress);
 const sameFeed=(t,p,metric)=>sameAsset(t,p) && (!provider(p,metric)||provider(p,metric)===provider(t,metric));
 
 export function observe(tokens, now) {
@@ -87,12 +88,45 @@ async function cached(key,task,ttl){
 }
 const changeKey=h=>h<1?'m5':'h'+h;
 const rangeLabel=h=>h<1?'5m':h+'h';
+const youngDay=(t,h,metric)=>metric==='price' && h===24 && positive(t.createdAt) && t.createdAt>quoteTime(t)-DAY;
+
+// During a pool's first day the provider's "24h" comparison can start at
+// the launch transaction. Use the first completed 5m close the chart shows.
+// A minute chart, an idle price or a token-wide estimate is not that close.
+function poolDay(t,remote,end,cloud=[]) {
+  const step=5*minute;
+  if(!t.pairAddress || provider(t,'price')!==t.source)return [];
+  const verified=sameAsset(t,remote) && remote.pairAddress===t.pairAddress &&
+    remote.source==='GeckoTerminal' && !remote.estimated && remote.intervalMs===step;
+  const valid=p=>sameAsset(t,p) && (!p.source||p.source==='GeckoTerminal') && positive(p.price) &&
+    !p.estimate && !p.estimated && Number.isSafeInteger(p.time) && p.time%step===0 &&
+    p.time>t.createdAt && p.time<=end;
+  const active=p=>valid(p) && !p.idle && (p.volume==null||positive(p.volume));
+  let closes=verified?remote.filter(active):[];
+  const archived=!closes.length;
+  if(archived){
+    // The collector only stores close prices, never OHLC or volumes. Require
+    // its exact identity and cadence to distinguish these from scanner ticks.
+    closes=cloud.filter(p=>p.id===t.id && p.pairAddress===t.pairAddress &&
+      p.source==='GeckoTerminal' && p.cap===null && active(p));
+  }
+  if(!closes.length)return [];
+  closes.sort((a,b)=>a.time-b.time);
+  const idle=archived?[]:remote.idle?.filter(p=>valid(p) && p.time>closes[0].time);
+  return Object.assign(closes,{archived,idle,source:'GeckoTerminal',pairAddress:t.pairAddress,intervalMs:step});
+}
 
 // Price and cap have independent baselines. Token-only archives have no
 // verified pool or provider, and converted bars use today's exchange rate.
 export function periodChange(t,hours,metric,local,remote=[],now=t.observedAt,cloud=[]) {
   const cap=metric==='cap', value=cap?t.marketCap:t.price, end=quoteTime(t);
   if(!reliableQuote(t,now) || !positive(value)) return null;
+  if(youngDay(t,hours,metric)){
+    const first=poolDay(t,remote,end,cloud)[0];
+    if(!first || first.time>=end || first.time-t.createdAt>5*minute)return null;
+    const change=(value/first.price-1)*100;
+    return Number.isFinite(change)?{time:first.time,change,source:'GeckoTerminal',sinceFirstClose:true}:null;
+  }
   const target=end-hours*HOUR, tolerance=hours<1?65_000:120_000;
   let best=null;
   function consider(p,source) {
@@ -125,6 +159,18 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   const width=hours*HOUR;
   let start=end-width;
   const cap=metric==='cap';
+  const young=youngDay(t,hours,metric);
+  if(young){
+    remote=poolDay(t,remote,end,cloud);
+    // A captured launch tick or a second data feed must never precede or
+    // overwrite the starting close. If the candle feed is unavailable, show
+    // only the selected pool's own observations after its first 5m boundary.
+    const after=remote.at(-1)?.time ?? (Math.floor(t.createdAt/(5*minute))+1)*5*minute;
+    const fallback=p=>(!remote.length||remote.archived) && t.pairAddress && p.pairAddress===t.pairAddress &&
+      p.id===t.id && p.source===t.source && !p.estimated && p.time>after;
+    local=local.filter(fallback);
+    cloud=cloud.filter(fallback);
+  }
   const byTime=new Map();
   const add=(p,source,stream,interval)=>{
     const value=cap?p.cap:p.price;
@@ -142,7 +188,7 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   // Prefer one continuous sequence of real USD closes in the selected pool.
   // Local observations have priority over a close in their own bucket.
   const bucket=time=>Math.floor(time/interval);
-  const covered=new Set([...byTime.keys()].map(bucket));
+  const covered=new Set([...byTime.keys()].filter(time=>!young||time%interval===0).map(bucket));
   if(!cap && sameAsset(t,remote) && !remote.estimated) {
     for(const p of remote) if(!covered.has(bucket(p.time))) {
       add(p,remote.source||'Market candles','bars',interval);
@@ -196,14 +242,15 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
     segments.at(-1).push(point);
   }
   const basis=periodChange(t,hours,metric,local,remote,now,cloud);
-  return {start,end,min,max,measured,first,segments,points,canFit,gap,range:rangeLabel(hours),fresh,
-    delta:basis?.change??null,basis,partial:measured<2||first-start>Math.min(width*.1,360_000)||
+  return {start,end,min,max,measured,first,segments,points,canFit,gap,range:rangeLabel(hours),fresh,young,
+    delta:basis?.change??null,basis,partial:young||measured<2||first-start>Math.min(width*.1,360_000)||
       segments.length>1||points.at(-1)?.time<end-gap};
 }
 
 // Only completed OHLC bars can establish highs and lows.
 export function candleSeries(t,hours,remote,now=t.observedAt) {
   const end=reliableQuote(t,now)?quoteTime(t):now, start=end-hours*HOUR;
+  if(youngDay(t,hours,'price'))remote=poolDay(t,remote,end);
   const interval=remote.intervalMs || (hours>6?5*minute:minute);
   const bars=new Map();
   if(sameAsset(t,remote)) for(const p of remote){
@@ -263,7 +310,7 @@ function readout(t,h,metric,local,remote,now,cloud){
 export function displaySeries(t,hours,metric,local,remote,cloud,now) {
   const known=cloud.filter(p=>p.source&&p.pairAddress);
   const direct=buildSeries(t,hours,metric,local,remote.estimated?[]:remote,known,true,false,now);
-  if(metric==='cap'||!remote.estimated||!sameAsset(t,remote))return direct;
+  if(metric==='cap'||youngDay(t,hours,metric)||!remote.estimated||!sameAsset(t,remote))return direct;
   const points=remote.filter(p=>p.time>=direct.start&&p.time<=direct.end&&p.time>= (t.createdAt||0)&&
     sameAsset(t,p)&&positive(p.price)&&Number.isSafeInteger(p.time))
     .map(p=>({time:p.time,value:p.price,source:remote.source,converted:true,interval:remote.intervalMs}));
@@ -309,10 +356,18 @@ function draw(el,t,hours,metric,local,remote,cloud,loading){
   // A volume histogram must always come from the same series as its chart.
   if(remote.estimated&&!series.points[0]?.converted && el.dataset.style!=='candles')bars.hideVolume=true;
   for(const button of el.closest('.details')?.querySelectorAll('button[data-hours]')||[]){
-    const h=+button.dataset.hours, basis=readout(t,h,metric,local,remote,now,cloud);
+    const h=+button.dataset.hours;
+    const basis=youngDay(t,h,metric)?(h===hours?series.basis:null):readout(t,h,metric,local,remote,now,cloud);
     const span=button.querySelector('span');
     if(span)span.outerHTML=percent(basis?.change);
-    button.title=basis?rangeLabel(h)+' change · '+basis.source:'No reliable comparison for this period';
+    button.title=basis?.sinceFirstClose?'Since first close · '+timeLabel(basis.time,true)+' · '+basis.source:
+      basis?rangeLabel(h)+' change · '+basis.source:'No reliable comparison for this period';
+  }
+  if(youngDay(t,hours,metric)){
+    const header=el.closest('.spotlight')?.querySelector('.spot-value');
+    const change=header?.querySelector('span'), period=header?.querySelector('small');
+    if(change)change.outerHTML=percent(series.basis?.change);
+    if(period)period.textContent=series.basis?.sinceFirstClose?'since first close':'24h';
   }
   const redraw=()=>draw(el,t,hours,metric,local,remote,cloud,loading);
   renderChart(el,{series,bars,metric,hours,id:++serial,loading,conflict:comparison(t,now)?.conflict,
@@ -339,7 +394,7 @@ export async function plot(el,t,hours=6,metric='price'){
   paint();
   const work=[];
   if(fetchBars)work.push(cached(key,async()=>{
-    const bars=await fetchHistory(t,{hours});
+    const bars=await fetchHistory(t,{hours,geckoOnly:youngDay(t,hours,metric)});
     return bars.solRate?historicalSol(bars).catch(()=>bars):bars;
   },hours<1?15_000:minute).then(()=>{fetchBars=false;paint();}));
   if(fetchCloud)work.push(cached(cloudKey,()=>archive(t.id),90_000).then(()=>{fetchCloud=false;paint();}));

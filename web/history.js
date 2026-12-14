@@ -171,7 +171,7 @@ async function poolHistory(token, range, signal) {
     points.idle = closes(quiet.map(r => r.slice(0, 5)), 1000, range)
       .filter(p => !active.has(p.time)).map(({time,price}) => ({time,price}))
   }
-  return Object.assign(points, { source: 'GeckoTerminal', estimated: false, pairAddress })
+  return Object.assign(points, { source: 'GeckoTerminal', estimated: false, pairAddress, address, chain: token.chain })
 }
 
 async function pumpHistory(address, range, signal) {

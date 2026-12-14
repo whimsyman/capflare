@@ -1,5 +1,5 @@
 import {currentListings,listingTokens} from './listings.js';
-import {isFreshQuote,reliableQuote} from './freshness.js';
+import {comparison,isFreshQuote,reliableQuote} from './freshness.js';
 import {fetchMarkets,fetchFastQuotes} from './feed.js';
 import {measure,matches} from './signals.js';
 import {getReport} from './cloud.js';
@@ -12,10 +12,17 @@ import {evaluateLive,rankedSetups} from './radar.js';
 const prioritySort=(a,b)=>priority(b)-priority(a)||b.earlyScore-a.earlyScore||b.volume.m5-a.volume.m5;
 const priceTime=t=>t.priceAt??t.observedAt;
 
-function latestReference(quote,prior,now){
-  return [quote.reference,prior?.reference]
-    .filter(ref=>ref && ref.source!==quote.source && ref.at<=now && now-ref.at<=120_000)
-    .sort((a,b)=>b.at-a.at)[0];
+function closestReference(quote,other,now){
+  const candidates=[quote.reference,other?.reference];
+  // A fallback provider may have supplied the previous primary price. Keep
+  // its actual timestamp, even when a cached response arrives out of order.
+  if(other?.source && other.source!==quote.source && priceTime(other) != null &&
+      isFreshQuote({...other,observedAt:other.observedAt??now},now)){
+    candidates.push({source:other.source,price:other.price,at:priceTime(other)});
+  }
+  const skew=ref=>Math.abs(priceTime(quote)-ref.at);
+  return candidates.filter(reference=>reference?.source && comparison({...quote,reference},now))
+    .sort((a,b)=>skew(a)-skew(b)||b.at-a.at)[0];
 }
 
 export function createMonitor({get,store}) {
@@ -61,11 +68,12 @@ export function createMonitor({get,store}) {
   // A full discovery and a smaller priority request can hit different caches.
   // Keep the complete newer snapshot, including its original observation time.
   function latest(quote,prior,now,rapid=false){
+    if(prior && (prior.id!==quote.id || prior.chain!==quote.chain || prior.address!==quote.address))prior=null;
     if(prior && isFreshQuote(prior,now) && priceTime(prior)>=priceTime(quote)) {
-      const reference=latestReference(prior,quote,now);
+      const reference=closestReference(prior,quote,now);
       return reference===prior.reference ? prior : {...prior,reference};
     }
-    const row={...quote,reference:latestReference(quote,prior,now)};
+    const row={...quote,reference:closestReference(quote,prior,now)};
     if(rapid && prior) {
       // Only retain slower inputs when they refer to the same asset and pool.
       // An earlier snapshot must never fill in missing price, cap or volume.

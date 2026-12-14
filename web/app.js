@@ -1,6 +1,8 @@
 import {isFreshQuote,reliableQuote,comparison} from './freshness.js';
-import {scanScope,findTokens,quoteInfo} from './markets.js';
-import {matches, groups, defaults, SIGNAL_GRACE} from './signals.js';
+import {scanScope,findTokens,quoteInfo,tokenRoute} from './markets.js';
+import {excludedInUS} from './us-exclusions.js';
+import {nameKey,matchesChoice} from './contracts.js';
+import {matches, groups, scannerDefaults, SIGNAL_GRACE} from './signals.js';
 import {createMonitor} from './monitor.js';
 import {fetchWallet} from './wallets.js';
 
@@ -53,8 +55,18 @@ const logSorters={start:e=>e.start,score:e=>e.score,entry:e=>e.entryCap,peak:e=>
 const closeChart=()=>{detailID='';detailHours=6;detailMetric='price';};
 const stageTag=t=>'<span class="stage '+esc(t.stage||'Quiet')+'">'+esc(labelStage(t.stage))+'</span>';
 let phantomOnly=get('phantomOnly',true)!==false;
+const inDirectory=(t,now)=>monitor.listed(t,now)&&!excludedInUS(t.id);
+const marketScope=(now=Date.now())=>scanScope(tokens,monitor.listed,phantomOnly,now,monitor.report?.phantom);
+const choices=new Map(Object.entries(get('phantom-mints',{})));
+const chosen=t=>!phantomOnly||matchesChoice(t,choices);
+let namePeers=new Map();
 let expiresAt=Infinity;
-let filters = {...defaults,...get('filters',{})};
+const storedFilters=get('filters',{});
+// Older builds saved the $3M default on a scope or network switch too.
+// Preserve a cap entered in the filter form, which always saves a stage.
+if(phantomOnly && !Object.hasOwn(storedFilters,'stage') &&
+    storedFilters.max===scannerDefaults(false).max)delete storedFilters.max;
+let filters = {...scannerDefaults(phantomOnly),...storedFilters};
 let tokens = [], meta = {}, page = 'scanner', group='all', sort='priority', desc=true, limit=30;
 let lastScan = 0, nextScan = 0, loading = false, failure = '', modal='', detailID='', detailHours=6;
 let currentResults = [], lastStart = 0, lastScores = null, notified = new Map();
@@ -90,7 +102,7 @@ function showStatus() {
 }
 function processAlerts() {
   const now=Date.now();
-  const monitored=tokens.filter(t=>reliableQuote(t,now) && (!phantomOnly || monitor.listed(t,now) ||
+  const monitored=tokens.filter(t=>reliableQuote(t,now) && (!phantomOnly || inDirectory(t,now)&&chosen(t) ||
     (saved(t.id) && (alerts.onlySaved || alerts.danger && t.stage==='Danger'))));
   const {fresh,active}=alertState(monitored,alerts,filters,saved,lastScores,notified,now);
   lastScores=active;
@@ -99,7 +111,7 @@ function processAlerts() {
   alerts.events=[...events,...alerts.events].slice(0,50);
   alerts.unread+=events.length;
   store('alerts',alerts);
-  const text=fresh.slice(0,3).map(t=>t.symbol+' · '+labelStage(t.stage)).join(', ')+(fresh.length>3?' + more':'');
+  const text=fresh.slice(0,3).map(t=>t.symbol+' '+t.address.slice(0,6)+'… · '+labelStage(t.stage)).join(', ')+(fresh.length>3?' + more':'');
   toast(text);
   if('Notification' in window && Notification.permission==='granted') {
     try {
@@ -135,6 +147,7 @@ function redraw(rapid=false) {
   if(directoryExpiry>=now)expiresAt=Math.min(expiresAt,directoryExpiry);
   if(!rapid || ['scanner','watchlist','setups'].includes(page)) render(rapid);
   if(modal==='details') details(detailID,true);
+  if(modal==='contracts' && dialog.querySelector('[data-compare]'))chooseContract(dialog.querySelector('[data-compare]').dataset.compare,true);
   if(modal==='searchbox') $('#query')?.oninput?.();
   if(modal==='feed') feedInfo();
   showStatus();
@@ -152,7 +165,8 @@ async function scan() {
   showStatus();
   if(!tokens.length) render();
   try {
-    const data=await monitor.scan([...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone,tokens);
+    const target=modal==='route'?tokenRoute(location.hash):null;
+    const data=await monitor.scan([...(target?[target]:[]),...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone,tokens);
     tokens=data.tokens;
     lastScan=data.fetchedAt;
     meta={sources:data.sources,warnings:data.warnings};
@@ -166,6 +180,7 @@ async function scan() {
     nextScan=lastStart+60_000;
     nextFast=Math.max(Date.now()+2000,lastStart+10_000);
     redraw();
+    if(modal==='route' && dialog.open)openLinkedMarket(tokenRoute(location.hash));
   }
 }
 async function fastScan(){
@@ -213,9 +228,44 @@ function navigate() {
   document.title = 'Capflare · '+titles[page];
   for(const link of $$('nav a')) link.dataset.nav===page?link.setAttribute('aria-current','page'):link.removeAttribute('aria-current');
   revealTab($('nav [aria-current]'));
-  if(dialog.open) dialog.close();
+  const target=tokenRoute(location.hash);
+  if(dialog.open && !target)dialog.close();
   limit=30; sort='priority'; desc=true; group='all';showStatus();
   render();
+  if(target){
+    show('route','Opening token','<p role="status">Checking the exact '+esc(chainName(target.chain))+' contract…</p>');
+    if(lastStart && !loading)openLinkedMarket(target);
+  }
+}
+
+async function openLinkedMarket(target){
+  if(!target)return;
+  const {chain,address,id}=target;
+  const active=()=>dialog.open && modal==='route' && tokenRoute(location.hash)?.id===id;
+  if(!isFreshQuote(byId(id))){
+    try{
+      const row=await monitor.lookup(chain,address);
+      if(!active() || row.id!==id)return;
+      tokens=[row,...tokens.filter(t=>t.id!==id)];
+      expiresAt=Math.min(expiresAt,(row.priceAt??row.observedAt)+120_000);
+    }catch{
+      if(active())show('route','Quote unavailable',`<p>No fresh quote for this ${esc(chainName(chain))} contract.</p>
+        <code>${esc(address)}</code><div class="actions"><button class="btn" data-do="retryToken">Retry</button>${phantomTokenLink(target)}</div>`);
+      return;
+    }
+  }
+  if(active()){
+    focusMarket(byId(id),24);
+    details(id,false,24);
+  }
+}
+function focusMarket(t,hours){
+  if(page!=='scanner'||!t||!inGroup(t,group)||!matches(t,filters)||!reliableQuote(t)||
+    (phantomOnly&&(!inDirectory(t)||!chosen(t))))return false;
+  spotlight.pick(t.id);
+  spotlight.range(hours);
+  render();
+  return true;
 }
 function star(t) {
   return `<button data-save="${esc(t.id)}" aria-pressed="${saved(t.id)}" title="${saved(t.id)?'Remove from':'Add to'} watchlist" aria-label="Watch ${esc(t.symbol)}" class="favorite">${icon('star',17)}</button>`;
@@ -224,6 +274,7 @@ function identity(t,mini=false) {
   return `<div class="identity">${avatar(t)}<div class="id-text">
     <div><b dir="auto" title="${esc(t.symbol)}">${esc(t.symbol)}</b>${mini?'':copy(t)}</div>
     <small dir="auto" title="${esc(t.name || t.address)}">${esc(t.name || short(t.address))}</small>
+    ${namePeers.has(t.id)?'<small class="mint-hint" dir="ltr" title="'+esc(t.address)+'">'+short(t.address)+'</small>':''}
     </div></div>`;
 }
 function watch(id) {
@@ -243,7 +294,7 @@ function watch(id) {
 
 function recentMarkets(){
   const root=$('#recent');
-  const rows=recents.map(byId).filter(t=>reliableQuote(t)&&(!phantomOnly||monitor.listed(t)));
+  const rows=recents.map(byId).filter(t=>reliableQuote(t)&&(!phantomOnly||inDirectory(t)&&chosen(t)));
   root.hidden=!rows.length;
   if(!rows.length){root.replaceChildren();return;}
   refreshView(root,()=>{
@@ -258,6 +309,7 @@ const options = [
 ];
 const inGroup = (t,key) => key==='setup'?earlyStage(t):key==='early'?t.marketCap<=100_000:groups[key](t);
 function controls(counts,visible) {
+  const defaults=scannerDefaults(phantomOnly);
   const chains=[...new Set([...visible.map(t=>t.chain),filters.chain])].filter(x=>x!=='all');
   const changed = Object.keys(defaults).filter(key=>key!=='chain' && defaults[key]!==filters[key]).length+Number(!!filters.stage)+Number(!!filters.safer)+Number(!!filters.earlyMin);
   $('#controls').innerHTML = `<div class="tabs">${options.map(([key,symbol,label])=>
@@ -396,7 +448,9 @@ function renderPage(rapid) {
   $('#phantom-panel').hidden=page!=='wallets';
   if(page!=='wallets') $('#phantom-panel').replaceChildren();
   const now=Date.now();
-  const {fresh,visible,conflicts}=scanScope(tokens,monitor.listed,phantomOnly,now);
+  const {fresh,visible:all,conflicts,namesakes}=marketScope(now);
+  const visible=all.filter(chosen);
+  namePeers=namesakes;
   const matching=page==='scanner'?visible.filter(t=>matches(t,filters)):[];
   $('#early-count').textContent=visible.filter(t=>t.setup?.stage==='Early'&&matchesSetupFilters(t,setupFilters)).length||'';
   const scope=$('#market-scope');
@@ -417,6 +471,7 @@ function renderPage(rapid) {
     coverage.innerHTML=(!lastScan&&loading)?'Checking markets…':unavailable?'Phantom directory unavailable':
       (page==='scanner'?matching.length+' match filters · ':'')+visible.length+' fresh quotes'+
       (phantomOnly?' · '+(catalog.partial?'Partial list':'Directory')+' '+new Date(catalog.at).toLocaleTimeString():'')+
+      (visible.length<all.length?' · '+(all.length-visible.length)+' hidden by mint choices':'')+
       (conflicts?' · <span class="warn">'+conflicts+' price '+(conflicts===1?'conflict':'conflicts')+' hidden</span>':'');
   }
   $('#saved-count').textContent = watches.length || '';
@@ -439,7 +494,7 @@ function renderPage(rapid) {
     return;
   }
   if(page==='setups'){
-    const view=setupPage({tokens:visible,entries:setupLog,filters:setupFilters,limit,more,empty,identity,star});
+    const view=setupPage({tokens:visible,entries:setupLog,filters:setupFilters,limit,more,empty,identity,star,alternatives});
     $('#controls').innerHTML=view.controls;
     results.innerHTML=view.results;
     $('#setup-order').onchange=ev=>{setupFilters.order=ev.target.value;limit=30;render();};
@@ -513,11 +568,62 @@ function outlook(t) {
     <p class="fine">Same network and entry stage, before costs. Higher is the share above entry. Includes windows with at least 20 recorded exits and 85% coverage. These are past outcomes.</p>`:'')+
     '<h3>24h outlook</h3><p>'+forecast+'</p>';
 }
-function details(id,maintain=false) {
+// Show every matching contract before filters can leave a single, misleading
+// candidate. A click on an explicit address, a watch or a log stays exact.
+function alternatives(t,detail=false){
+  const others=namePeers.get(t.id)?.filter(row=>row.id!==t.id)??[];
+  const selected=phantomOnly&&choices.get(nameKey(t));
+  if(!others.length && !(detail&&selected))return '';
+  const choice=detail&&phantomOnly&&inDirectory(t)&&reliableQuote(t)?
+    '<button class="mint-choice" data-prefer="'+esc(t.id)+'">'+(selected===t.id?'Show all matching contracts':'Show only this contract in scanner &amp; setups')+'</button>':'';
+  return `<div class="other-mints"><span>${others.length?'Same name · different contract':'Saved contract choice'}</span>
+    ${others.slice(0,2).map(row=>`<button data-exact="${esc(row.id)}" title="${esc(row.address)}">
+      <code>${short(row.address)}</code> <b>${price(row.price)}</b> ${icon('right',14)}</button>`).join('')}
+    ${others.length>2?'<button data-choose="'+esc(t.id)+'">Compare all</button>':''}${choice}</div>`;
+}
+function preferContract(id){
+  const t=byId(id);
+  if(!t || !phantomOnly || !inDirectory(t) || !reliableQuote(t))return;
+  const key=nameKey(t);
+  if(choices.get(key)===id)choices.delete(key);
+  else choices.set(key,id);
+  store('phantom-mints',Object.fromEntries(choices));
+  lastScores=null;
+  if(!choices.has(key) || !focusMarket(t,detailHours))render();
+  details(id,true);
+  toast(choices.has(key)?'Contract saved for Phantom Explore on this device':'Showing all matching contracts');
+}
+function chooseContract(id,maintain=false){
+  const rows=marketScope().namesakes.get(id);
+  if(!rows){
+    if(maintain)show('contracts','Quotes changed','<p>One or more contracts are no longer available. Search by address to check the exact token.</p><button data-do="search" class="btn">Search tokens</button>');
+    else details(id);
+    return;
+  }
+  const restore=maintain&&rememberFocus(dialog);
+  show('contracts','Choose a contract',`<p data-compare="${esc(id)}">${esc(rows[0].name)} has multiple ${esc(chainName(rows[0].chain))} contracts. Match the address in Phantom before opening a chart.</p>
+    ${rows.map(t=>`<button class="contract-choice" data-exact="${esc(t.id)}">
+      ${avatar(t)}<span><strong dir="auto">${esc(t.symbol)}</strong><small>${money(t.marketCap)} cap · ${esc(t.dex)}</small></span>
+      <b>${price(t.price)}</b>${icon('right',16)}
+      <code dir="ltr">${esc(t.address)}</code></button>`).join('')}
+    <p class="fine">Prices come from market feeds. Directory order does not verify a token.</p>`,maintain);
+  if(restore)restore();
+}
+function openResult(id){
+  if(!dialog.open && (page==='scanner'||page==='setups') && namePeers.has(id) &&
+    !(phantomOnly && choices.get(nameKey(byId(id)))===id))chooseContract(id);
+  else details(id);
+}
+function details(id,maintain=false,initialHours=null) {
   const scroll=maintain?dialog.scrollTop:0;
   const restore=maintain && rememberFocus(dialog);
   const t=byId(id);
-  if(id!==detailID){detailHours=id===spotlight.id?spotlight.hours:1;detailMetric='price';detailScore=t?.stage==='Breakout'?'momentum':'early';}
+  if(id!==detailID){
+    detailHours=initialHours??(id===spotlight.id?spotlight.hours:1);
+    detailMetric='price';detailScore=t?.stage==='Breakout'?'momentum':'early';
+    if(t && tokenRoute(location.hash) && tokenRoute(location.hash).id!==id)
+      window.history.replaceState(null,'','#token/'+t.chain+'/'+t.address);
+  }
   if(!isFreshQuote(t)){
     detailID=id;
     show('details','Quote unavailable','<p>Waiting for a current price. This view will update when the next quote arrives.</p>',maintain,t);
@@ -555,7 +661,8 @@ function details(id,maintain=false) {
   if(w)flow.push(['Winning buyers',w.winnerBuys??'—'],['Winning sellers',w.winnerSells??'—'],['Early winners',w.earlyWinners??'—'],['Bot buyers',w.botBuys??'—'],['Linked timing',w.clusterSize??'—'],['Creator sold',w.devSoldPct==null?'—':fmt(w.devSoldPct)+'%']);
   const early=detailScore==='early';
   const parts=early?t.earlyParts:t.parts, penalty=early?t.earlyPenalty:t.penalty;
-  const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(cap?null:t.change[k])}</button>`).join('');
+  const age=t.createdAt?(t.priceAt??t.observedAt)-t.createdAt:t.age;
+  const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(cap||Number.isFinite(age)&&age<h*3600_000?null:t.change[k])}</button>`).join('');
   const metric=cap?money(t.marketCap):price(t.price);
   const buys=t.buys[key],sells=t.sells[key];
   const split=Number.isFinite(buys)&&Number.isFinite(sells)&&buys+sells>0?100*buys/(buys+sells):null;
@@ -565,7 +672,9 @@ function details(id,maintain=false) {
   show('details',esc(t.symbol),`
     <div class="workspace-grid">
     <div class="instrument">
-    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · <button data-copy="${esc(t.address)}" aria-label="Copy contract address" title="${esc(t.address)}">${short(t.address)} ${icon('copy',14)}</button> ${stageTag(t)}</div>
+    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · ${esc(t.source)} ${stageTag(t)}</div>
+    <div class="contract-line"><span>${t.chain==='solana'?'Mint':'Contract'}</span><code dir="ltr">${esc(t.address)}</code>${copy(t)}</div>
+    ${alternatives(t,true)}
     <div class="priceline"><strong>${metric}</strong><div class="periods">
       <button data-metric="price" aria-pressed="${!cap}">Price</button><button data-metric="cap" aria-pressed="${cap}">Market cap</button>
     </div></div>
@@ -584,7 +693,7 @@ function details(id,maintain=false) {
     </aside>
     </div>
     <div class="analysis-body">
-    <p class="chart-note">${cap?'Market cap changes require an observed starting cap.':'Period returns use the provider’s rolling change when available.'} Chart colors follow visible prices. Pool and wallet quotes may differ.</p>
+    <p class="chart-note">${cap?'Market cap changes require an observed starting cap.':'Changes use observed prices or a provider’s rolling return.'} This chart follows the selected market. Phantom may use a different price feed or time window.</p>
     ${conflict?'':setupDetail(t,setupLog.find(e=>e.id===id))}
     <div class="analysis-columns">
     <section>
@@ -606,7 +715,7 @@ function details(id,maintain=false) {
   if(expanded && $('#dialog .setup-explain'))$('#dialog .setup-explain').open=true;
   const chart=dialog.querySelector('.large');
   if(maintain && oldChart?.range===String(detailHours) && oldChart.metric===detailMetric)copyViewport(previous,chart,focused);
-  if(!maintain && id===spotlight.id && $('#leaders .large'))copyViewport($('#leaders .large'),chart);
+  if(!maintain && initialHours==null && id===spotlight.id && $('#leaders .large'))copyViewport($('#leaders .large'),chart);
   plot(chart,t,detailHours,detailMetric);
   const data=monitor.report?.contexts?.[t.address];
   if(t.chain==='solana' && data){
@@ -619,43 +728,47 @@ function details(id,maintain=false) {
   if(restore)restore();
 }
 function searchDialog() {
-  show('searchbox','Search tokens',`<label class="query">${icon('search')}<input id="query" type="search" placeholder="Token, symbol or address" autocomplete="off" aria-label="Search all scanned tokens"></label><div id="matches"></div>`);
+  show('searchbox','Search tokens',`<label class="query">${icon('search')}<input id="query" type="search" placeholder="Name, mint or Phantom link" autocomplete="off" aria-label="Search by name, address or Phantom link"></label><div id="matches"></div>`);
   const q = $('#query');
   function resultList(event) {
     if(!event && $('#lookup')?.disabled)return;
     const root=$('#matches'), restore=rememberFocus(root);
     const selected=$('.lookup select')?.value;
-    const address=q.value.trim();
-    const {visible,fresh}=scanScope(tokens,monitor.listed,phantomOnly);
-    const {items,solana,networks,available}=findTokens(visible,address);
-    const lookup=available?`<div class="lookup">${solana?'':`<select id="lookup-network" aria-label="Network">${networks.map(c=>'<option value="'+c+'" '+(selected===c?'selected':'')+'>'+esc(chainName(c))+'</option>').join('')}</select>`}
-      <button class="btn" id="lookup">Look up ${solana?'Solana ':''}contract</button></div>
+    const input=q.value.trim();
+    const {visible,order,namesakes}=marketScope();
+    const {items,solana,networks,available,link}=findTokens(visible,input,order);
+    const address=link?.address??input;
+    const fixedChain=link?.chain??(solana?'solana':null);
+    const lookup=available?`<div class="lookup">${fixedChain?'':`<select id="lookup-network" aria-label="Network">${networks.map(c=>'<option value="'+c+'" '+(selected===c?'selected':'')+'>'+esc(chainName(c))+'</option>').join('')}</select>`}
+      <button class="btn" id="lookup">Look up ${fixedChain?esc(chainName(fixedChain))+' ':''}contract</button></div>
       <p id="lookup-note" role="status">Direct lookup can include markets outside Phantom Explore.</p>`:'';
-    root.innerHTML=`<p>${items.length>30?'Showing 30 of ':''}${items.length} ${items.length===1?'match':'matches'} · ${phantomOnly?'Phantom Explore':'All markets'}</p>`+
-      items.slice(0,30).map(t=>`<button class="match" data-open="${esc(t.id)}">${identity(t,true)}
-        <span class="match-quote">${price(t.price)}<small>${esc(chainName(t.chain))} · ${short(t.address)}</small></span></button>`).join('')+
-      lookup+(items.length||available?'':'<p>Try a symbol or paste a full Solana or EVM contract address.</p>');
+    const duplicate=input && !link && items.length>1 && items.slice(0,30).some(t=>namesakes.has(t.id));
+    root.innerHTML=`<p>${items.length>30?'Showing 30 of ':''}${items.length} ${items.length===1?'match':'matches'} · ${phantomOnly?'Phantom Explore · US':'All markets'} · All sizes</p>`+
+      (duplicate?'<p class="same-name">Some results share a name. Check the mint or paste a Phantom token link.</p>':'')+
+      items.slice(0,30).map(t=>`<button class="match" data-exact="${esc(t.id)}" title="${esc(t.address)}">${identity(t,true)}
+        <span class="match-quote">${price(t.price)}<small>${esc(chainName(t.chain))} · ${money(t.marketCap)} cap</small></span>
+        ${namesakes.has(t.id)||link?'<code dir="ltr">'+esc(t.address)+'</code>':'<small class="match-id">'+short(t.address)+'</small>'}</button>`).join('')+
+      lookup+(items.length||available?'':'<p>Try a symbol, a full token contract or a phantom.com token link.</p>');
     restore?.();
     const find=$('#lookup');
     if(find)find.onclick=async()=>{
       if(find.disabled)return;
-      const chain=solana?'solana':$('#lookup-network').value;
+      const chain=fixedChain||$('#lookup-network').value;
       const id=chain+':'+(solana?address:address.toLowerCase());
-      const existing=fresh.find(t=>t.id===id);
-      if(isFreshQuote(existing))return details(id);
+      if(isFreshQuote(byId(id)))return details(id,false,24);
       find.disabled=true;find.textContent='Finding pool…';
-      if(!solana)$('#lookup-network').disabled=true;
+      if(!fixedChain)$('#lookup-network').disabled=true;
       try {
         const row=await monitor.lookup(chain,address);
         if(!find.isConnected||!dialog.open)return;
         tokens=[row,...tokens.filter(t=>t.id!==row.id)];
         levels.observe([row]);
-        details(row.id);
+        details(row.id,false,24);
         expiresAt=Math.min(expiresAt,(row.priceAt??row.observedAt)+120_000);
       } catch {
         if(!find.isConnected)return;
         find.disabled=false;find.textContent='Retry lookup';
-        if(!solana)$('#lookup-network').disabled=false;
+        if(!fixedChain)$('#lookup-network').disabled=false;
         $('#lookup-note').textContent='No fresh quote found. Check the address and network.';
       }
     };
@@ -673,7 +786,7 @@ function filterDialog() {
   show('filter','Scanner filters',`<form id="filters">
     <div class="fieldgrid">
     ${[['min','Minimum cap ($)'],['max','Maximum cap ($)'],['liquidity','Min. liquidity ($)'],['score','Min. momentum'],['earlyMin','Min. early score']].map(([key,label])=>
-       `<label>${label}<input type="number" name="${key}" required min="0" max="${['earlyMin','score'].includes(key)?100:1e12}" value="${filters[key]||0}"></label>`).join('')}
+       `<label>${label}<input type="number" name="${key}" ${key==='max'?'placeholder="No limit"':'required'} min="0" max="${['earlyMin','score'].includes(key)?100:1e12}" value="${filters[key]??(key==='max'?'':0)}"></label>`).join('')}
     </div>
     <label>Signal stage<select name="stage"><option value="">All stages</option>${['Watch','Accelerating','Breakout','Extended','Danger','Quiet'].map(stage=>`<option value="${stage}" ${filters.stage===stage?'selected':''}>${labelStage(stage)}</option>`).join('')}</select></label>
     <label>Maximum pool age<select name="age">${[[0,'Any age'],[1,'1 hour'],[6,'6 hours'],[24,'24 hours'],[72,'3 days'],[168,'7 days'],[720,'30 days']].map(([value,label])=>`<option value="${value}" ${filters.age===value?'selected':''}>${label}</option>`).join('')}</select></label>
@@ -686,11 +799,12 @@ function filterDialog() {
   form.onsubmit=ev=>{
     ev.preventDefault();
     const data=new FormData(form);
-    if (+data.get('min')>+data.get('max')){
+    if (data.get('max')!=='' && +data.get('min')>+data.get('max')){
       form.elements.max.setCustomValidity('Choose a maximum at least as high as the minimum.');
       return form.reportValidity();
     }
     for (const key of ['min','max','liquidity','score','age','earlyMin']) filters[key]=+data.get(key);
+    if(data.get('max')==='')filters.max=null;
     filters.stage=data.get('stage');filters.safer=data.has('safer');
     filters.positive=data.has('positive');dialog.close();applyFilters();
   };
@@ -765,12 +879,14 @@ function method() {
 }
 function feedInfo() {
   const now=Date.now();
-  const {fresh,visible}=scanScope(tokens,monitor.listed,phantomOnly,now);
-  const conflicts=fresh.filter(t=>(!phantomOnly||monitor.listed(t,now)) && comparison(t,now)?.conflict);
+  const {fresh,visible,restricted}=marketScope(now);
+  const conflicts=fresh.filter(t=>(!phantomOnly||inDirectory(t,now)) && comparison(t,now)?.conflict);
   show('feed','Market data',`<div class="split"><b>${visible.length} fresh quotes · ${phantomOnly?'Phantom Explore':'All markets'}</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
     <p>${esc(failure || (loading?'Scanning for live markets…':'Live quotes refresh about once a minute. Providers may cache data.'))}</p>
-    <h3>Phantom Explore</h3>
-    <p>${monitor.report?.phantom?'Directory checked '+dateTime(monitor.report.phantom.at)+'. ':''}Phantom Explore matches the exact contract and network in sampled public listings. The list is incomplete. A listing does not guarantee verification, a wallet price or a swap. The scanner uses independent USD quotes.</p>
+    <h3>Phantom Explore · United States</h3>
+    <p>${monitor.report?.phantom?'Directory checked '+dateTime(monitor.report.phantom.at)+'. ':''}Capflare matches the network and contract in a sample of public listings. Search covers all sizes and shows separate contracts in directory order. Prices come from independent USD feeds.</p>
+    <p>The US filter excludes known Solana xStocks and Ondo equities${phantomOnly?' ('+restricted+' hidden this scan)':''}. A public listing cannot confirm what your wallet shows, token verification or swap availability. <a target="_blank" rel="noreferrer" href="https://help.phantom.com/articles/feature-availability-by-region-36291719105299">Phantom’s regional rules ↗</a></p>
+    ${choices.size?'<p>Saved contract choices apply to the Phantom scanner, setups and their alerts. Search and your watchlist still show other matches.</p><button class="btn" data-do="clearMints">Clear saved contract choices ('+choices.size+')</button>':''}
     <p>Where a second recent price is available, a difference of 10% or more excludes a quote from rankings and alerts. Pool times show when data was sampled. The last trade can be older.</p>
     ${conflicts.length?'<h3>Price disagreements</h3>'+conflicts.slice(0,10).map(t=>{
       const ref=comparison(t,now);
@@ -787,6 +903,9 @@ function feedInfo() {
     <p>Watchlists, alert settings and followed addresses stay on this device. Providers receive the addresses you look up or follow. The cloud collector independently tracks public markets. Phantom connects only when requested.</p>`);
 }
 const actions = {
+  clearMints:()=>{choices.clear();store('phantom-mints',{});lastScores=null;render();feedInfo();},
+  search:searchDialog,
+  retryToken:()=>openLinkedMarket(tokenRoute(location.hash)),
   fold:()=>{spotlight.toggle();render();},
   setupAlerts:()=>{alertDialog();$('#alerts-form select[name="mode"]').value='setups';},
   setupHistory:()=>{logPage='setups';location.hash='#signals';},
@@ -794,7 +913,7 @@ const actions = {
   export:exportLog,close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
   more:()=>{limit+=30;render();},
   top:()=>window.scrollTo({top:0,behavior:'smooth'}),
-  clear:()=>{filters={...defaults};group='all';sort='priority';desc=true;if(dialog.open)dialog.close();applyFilters();}
+  clear:()=>{filters=scannerDefaults(phantomOnly);group='all';sort='priority';desc=true;if(dialog.open)dialog.close();applyFilters();}
 };
 document.addEventListener('click',async ev=>{
   const target = ev.target.closest('button,[data-open],[data-event]');
@@ -808,9 +927,11 @@ document.addEventListener('click',async ev=>{
     render();
     if(target.classList.contains('quick-chart') || window.innerWidth<760)$('#leaders').scrollIntoView?.({block:'start'});
   } else if(d.scope){
+    const useDefault=filters.max===scannerDefaults(phantomOnly).max;
     phantomOnly=d.scope==='phantom';
+    if(useDefault)filters.max=scannerDefaults(phantomOnly).max;
     store('phantomOnly',phantomOnly);
-    if(phantomOnly && !tokens.some(t=>t.chain===filters.chain&&monitor.listed(t)))filters.chain='all';
+    if(phantomOnly && !tokens.some(t=>t.chain===filters.chain&&inDirectory(t)))filters.chain='all';
     applyFilters();
   } else if(d.copy) {
     try {
@@ -820,7 +941,10 @@ document.addEventListener('click',async ev=>{
       toast('Token address copied');
     } catch {window.prompt('Copy token address',d.copy);}
   } else if(d.save) watch(d.save);
-  else if(d.open) details(d.open);
+  else if(d.exact){focusMarket(byId(d.exact),24);details(d.exact,false,24);}
+  else if(d.prefer)preferContract(d.prefer);
+  else if(d.choose)chooseContract(d.choose);
+  else if(d.open) openResult(d.open);
   else if(d.do && Object.hasOwn(actions,d.do)) actions[d.do]();
   else if(d.hours) {detailHours=+d.hours;details(detailID,true);}
   else if(d.metric){detailMetric=d.metric;details(detailID,true);}
@@ -840,7 +964,11 @@ document.addEventListener('click',async ev=>{
     else refreshView($('main'),renderTable);
   }
 });
-dialog.addEventListener('close',()=>{modal='';closeChart();dialog.replaceChildren();});
+dialog.addEventListener('close',()=>{
+  if(dialog.open)return;
+  if(tokenRoute(location.hash))window.history.replaceState(null,'','#scanner');
+  modal='';closeChart();dialog.replaceChildren();
+});
 dialog.addEventListener('click',ev=>{
   if (ev.target!==dialog) return;
   const b=dialog.getBoundingClientRect();
@@ -849,7 +977,7 @@ dialog.addEventListener('click',ev=>{
 document.addEventListener('keydown',e=>{
   if (!dialog.open && e.key==='/' && !e.ctrlKey && !e.metaKey && !e.target.matches('input,textarea,select,[contenteditable]')) {e.preventDefault();searchDialog();}
   if(e.key==='Enter' && e.target.matches('tr[data-event]')) eventRecord(e.target.dataset);
-  if (e.key==='Enter' && e.target.matches('tr[data-open]')) details(e.target.dataset.open);
+  if (e.key==='Enter' && e.target.matches('tr[data-open]')) openResult(e.target.dataset.open);
 });
 $('#status').onclick=feedInfo;
 $('#refresh').onclick=scan;
