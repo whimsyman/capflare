@@ -115,12 +115,57 @@ test('purged OOS calibration, tied rankings, cold-start and freshness gates',()=
   assert.ok(s.auc>0.7 && s.auc<1 && s.brier<s.baselineBrier)
   const t=token('candidate',{...strong,observedAt:now})
   assert.ok(Math.abs(predict(model,t,now)-0.5)<0.04)
+  const legacy=structuredClone(model)
+  delete legacy.summary.networks
+  assert.equal(predict(legacy,t,now),null)
+  assert.equal(predict(model,{...t,source:'DEX Screener',reference:{source:'Jupiter',at:now,price:.015}},now),null)
   assert.equal(predict(model,token('other'),now),null)
   assert.equal(predict(model,{...t,eligible:false},now),null)
   assert.equal(predict(model,{...t,chain:'base'},now),null)
   assert.equal(predict(model,{...t,observedAt:now+2*DAY},now+2*DAY),null)
   assert.equal(predict(trainModel([],now),t,now),null)
   assert.equal(trainModel(rows,T+28*DAY).ready,false)
+})
+
+test('a good pooled result cannot authorize forecasts on a network with reversed ranking',()=>{
+  // Preserve the pooled outcomes. On Base, all high-scored entries lose and
+  // all low-scored entries win. Both groups have enough samples for testing.
+  const rows=history().flatMap((r,i)=>{
+    const k=i%100
+    const base=(k>=15 && k<30) || k>=97
+    return [base ? {...r,id:r.id.replace('solana:','base:')} : r,
+      {...r,id:r.id+'b'}, {...r,id:r.id+'c'}]
+  })
+  const model=JSON.parse(JSON.stringify(trainModel(rows,now)))
+  const check=model.summary.networks.find(r=>r.chain==='base')
+  assert.equal(model.ready,true)
+  assert.deepEqual(model.chains,['solana'])
+  assert.equal(check.ready,false)
+  assert.equal(check.auc,0)
+  assert.equal(check.coverage,1)
+  assert.ok(check.brier>check.baselineBrier)
+  assert.equal(check.test,126)
+  const t=token('candidate',{...strong,observedAt:now})
+  assert.ok(predict(model,t,now)>0)
+  assert.equal(predict(model,{...t,id:'base:candidate',chain:'base'},now),null)
+  const missing=rows.map(r=>r.id.startsWith('base:') && r.start>=T+28*DAY ? {...r,net:null} : r)
+  const revised=trainModel(missing,now)
+  const network=revised.summary.networks.find(r=>r.chain==='base')
+  assert.equal(revised.ready,true)
+  assert.ok(network.testCoverage<0.85)
+  assert.ok(network.reasons.some(r=>r.includes('coverage')))
+  assert.ok(network.reasons.some(r=>r.includes('Recent')))
+})
+
+test('disputed quotes cannot enter a cohort or lock in its closing return',()=>{
+  const disputed=at=>token('a',{observedAt:at,source:'DEX Screener',
+    reference:{price:.012,source:'Jupiter',at}})
+  assert.deepEqual(updateCohort([],[disputed(T)],T),[])
+  const rows=updateCohort([],[token('a')],T)
+  assert.deepEqual(updateCohort(rows,[disputed(T+DAY)],T+DAY),rows)
+  const later=token('a',{price:.005,observedAt:T+DAY+MINUTE})
+  const [closed]=updateCohort(rows,[later],later.observedAt)
+  assert.equal(closed.net,.5*.99**2)
 })
 
 test('embargoes and held-out labels cannot change fitted parameters',()=>{

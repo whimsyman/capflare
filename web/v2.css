@@ -46,13 +46,7 @@ nav{gap:clamp(14px,1.85vw,34px)}
 .selectable button:hover{color:white}
 .selectable button[aria-pressed=true]{background:#252c33;color:var(--fg);box-shadow:0 1px 4px #06090c55}
 .selectable span{display:block;font-weight:530;margin:1px 0 0}
-.details .large{height:232px;isolation:isolate;margin:4px 0 8px}
-.large .bounds{position:absolute;top:0;left:0;font-size:11px;color:#a9b4c0;letter-spacing:.02em}
-.details .large .plot,.details .large:before{top:22px;height:158px}
-.large .axis{bottom:auto;top:185px}
-.large .source{font-size:10.5px;top:206px;bottom:auto;color:#9aa5b3}
-.large .cross{position:absolute;top:22px;bottom:52px;pointer-events:none;width:1px;background:#a9b4c07a}
-.large output{top:24px;z-index:1}
+
 .chart-note{font-size:11.5px;margin:4px 0 12px;color:#9da7b5}
 .details .pairgrid{padding:10px 0;gap:10px}
 .details .detail-actions .btn{height:38px;margin:0;font-size:12.5px;white-space:nowrap}
@@ -161,7 +155,6 @@ nav{gap:clamp(14px,1.85vw,34px)}
   .details .detail-actions .btn{padding:0 6px;font-size:11.5px}
   .details .selectable button{font-size:11px}
   .large .axis{font-size:10px}
-  .details .large{height:240px}
 }
 @media(max-width:565px){
   #results .tablebox:not(.ledger) .h1,#results .earlyScore{display:none}
@@ -205,9 +198,8 @@ nav{gap:clamp(14px,1.85vw,34px)}
   .details .periods button{padding-inline:5px}
 }
 
-.fit-chart{position:absolute;right:2px;top:-3px;z-index:1;border:1px solid var(--stroke);background:var(--lift);border-radius:6px;font-size:11px;padding:2px 7px;line-height:14px}
+.fit-chart{border:1px solid var(--stroke);background:var(--lift);border-radius:6px;font-size:11px;padding:2px 7px;line-height:14px}
 .fit-chart:hover{color:white;border-color:#646f7f}
-.large .bounds{white-space:nowrap;max-width:calc(100% - 74px);text-overflow:ellipsis;overflow:hidden}
 @media(min-width:701px){
   #results .tablebox:not(.ledger) table th.token{padding-left:51px}
   #results .tablebox:not(.ledger) table td.token{padding-left:16px}
@@ -219,5 +211,4 @@ nav{gap:clamp(14px,1.85vw,34px)}
 @media(max-width:435px){
   #results .tablebox:not(.ledger) .id-text small{max-width:96%}
   .details .sub .stage{margin-left:0}
-  .details .large .source{font-size:10px}
 }

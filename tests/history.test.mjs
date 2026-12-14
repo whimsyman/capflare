@@ -297,3 +297,17 @@ test('pumpdata excludes buckets with no SOL volume even when USD volume is missi
   ] }))
   assert.equal((await fetchHistory({ ...token, pairAddress: null })).length, 2)
 })
+
+test('explicit quiet intervals are separate from traded closes and inactive malformed rows',async t=>{
+  const {fetchHistory}=await api(t)
+  const quiet=(n,price)=>[(end-n*minute)/1000,price,price,price,price,0]
+  const rows=[candle((end-6*minute)/1000,1), quiet(5,1), quiet(4,1),
+    [(end-3*minute)/1000,1,2,1,1,0], quiet(2,-1), candle((end-minute)/1000,2), quiet(0,2)]
+  const f=t.mock.method(globalThis,'fetch',async()=>ok({
+    meta:{base:{address},pool:{address:pairAddress}}, data:{attributes:{ohlcv_list:rows}}
+  }))
+  const points=await fetchHistory(token)
+  assert.equal(new URL(f.mock.calls[0].arguments[0]).searchParams.get('include_empty_intervals'),'true')
+  assert.deepEqual(points.map(p=>p.price),[1,2])
+  assert.deepEqual(points.idle,[{time:end-4*minute,price:1},{time:end-3*minute,price:1}])
+})

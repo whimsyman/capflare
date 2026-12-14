@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWalletTracker, fetchWallet } from '../web/wallets.js';
+import { tradeDollars, walletView } from '../web/wallet-ui.js';
 
 const minute = 60_000;
 const now = Math.floor(Date.now() / 1000);
@@ -104,4 +105,63 @@ test('rejects caller cancellation without fetching further pages', async t => {
   const fetch = mockApi(t);
   await assert.rejects(createWalletTracker().scan({ signal: AbortSignal.abort() }), { name: 'AbortError' });
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('wallet, side and age filters drive the same roster counts and trade rows', async t => {
+  mockApi(t);
+  const report = await createWalletTracker().scan({ addresses:[loser] });
+  const winners = walletView({ report, scope:'winner', side:'early' });
+  assert.equal(winners.prints.length, 2);
+  assert.equal(winners.ranked.length, 1);
+  assert.equal(winners.ranked[0].buys, 2);
+  const sales = walletView({ report, side:'sell' });
+  assert.deepEqual(sales.prints.map(p => p.address), [loser]);
+  assert.equal(sales.ranked[0].buys, 0);
+  assert.equal(sales.ranked[0].sells, 1);
+  assert.equal(walletView({report, inspecting:winner, side:'all'}).prints.length, 3);
+  assert.equal(walletView({report, side:'creator'}).ranked[0].address, dev);
+  const expired = walletView({report, side:'creator', now:Date.now()+20*minute});
+  assert.equal(expired.prints.length, 0);
+  assert.equal(expired.stale, true);
+  const empty = walletView({report, following:[winner], scope:'following', now:Date.now()+60*minute});
+  assert.equal(empty.ranked[0].buys, 0);
+  assert.equal(empty.prints.length, 0);
+});
+
+test('reported dollars retain cents and estimates use a recent SOL rate, including creator sales', async t => {
+  mockApi(t);
+  const report = await createWalletTracker().scan();
+  const supplied = report.trades.find(t => t.slot === 12);
+  assert.equal(tradeDollars(supplied), '$1,200.00');
+  assert.equal(tradeDollars({usd:1107.83, usdEstimated:false}), '$1,107.83');
+  assert.equal(tradeDollars(report.trades.find(t => t.slot === 14)), '≈$6.00');
+  assert.equal(tradeDollars(report.sales[0]), '≈$480.00');
+  assert.equal(tradeDollars({usd:null}), '—');
+});
+
+test('wallet history includes older records without adding them to the current hour', async t => {
+  const at = (now-7200)*1000;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({address:winner, wallet:profiles[winner],
+    last_trades:{as_of:now, trades:[{mint,side:'buy',sol:2,ts:at}, {mint,side:'sell',ts:String(now-7201)},
+      {mint,side:'buy',ts:now+600}]}}));
+  const profile = await fetchWallet(winner);
+  const options = {profiles:new Map([[winner,{profile}]]), inspecting:winner,report:{trades:[]}};
+  const history = walletView({...options,history:true});
+  assert.equal(history.prints.length,2);
+  assert.equal(history.time,now*1000);
+  assert.equal(history.prints[0].time,at);
+  assert.equal(walletView(options).prints.length,0);
+});
+
+test('restored creator sample expires after twenty minutes and stale rates cannot convert fresh sales', async t => {
+  mockApi(t);
+  const tracker = createWalletTracker();
+  await tracker.scan();
+  const cache = tracker.serialize();
+  cache.asOf = Date.now()-10*minute;
+  cache.sales.push({...cache.sales[0],ts:now-21*60});
+  const report = await createWalletTracker(cache).scan();
+  assert.equal(report.sales.length,1);
+  assert.equal(report.sales[0].usd,null);
+  assert.equal(walletView({report}).stale,true);
 });

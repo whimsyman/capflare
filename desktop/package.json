@@ -1,14 +1,16 @@
 {
   "name": "capflare",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
-  "description": "Live microcap momentum scanner for Windows",
+  "description": "Live microcap momentum scanner",
   "author": "whimsyman",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
     "smoke": "electron smoke.cjs --headless",
-    "dist": "node make-icon.cjs && electron-builder --win --x64 --publish never"
+    "dist": "node make-icon.cjs && electron-builder --win --x64 --publish never",
+    "dist:mac": "node make-icon.cjs && electron-builder --mac --arm64 --x64 --universal --publish never",
+    "dist:linux": "node make-icon.cjs && electron-builder --linux --x64 --arm64 --publish never"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2",
@@ -24,7 +26,6 @@
   "build": {
     "appId": "dev.justloofy.capflare",
     "productName": "Capflare",
-    "artifactName": "Capflare-Windows-${arch}.${ext}",
     "files": [
       "main.cjs",
       "preload.cjs",
@@ -32,7 +33,9 @@
       {
         "from": "../web",
         "to": "web",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "asar": true,
@@ -46,12 +49,36 @@
     },
     "win": {
       "icon": "dist/icon.png",
-      "target": "nsis"
+      "target": "nsis",
+      "artifactName": "Capflare-Windows-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
       "createStartMenuShortcut": true
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "dist/icon.png",
+      "identity": "-",
+      "category": "public.app-category.finance",
+      "artifactName": "Capflare-macOS-${arch}.${ext}"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "dist/icon.png",
+      "category": "Finance",
+      "artifactName": "Capflare-Linux-${arch}.${ext}",
+      "syncDesktopName": true
+    },
+    "toolsets": {
+      "appimage": "1.0.3",
+      "nsis": "1.2.1"
+    },
+    "appImage": {
+      "compression": "gzip"
     }
-  }
+  },
+  "homepage": "https://capflare.justloofy.dev/",
+  "desktopName": "dev.justloofy.capflare.desktop"
 }

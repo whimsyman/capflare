@@ -61,6 +61,19 @@ test('the cloud setup log and range ignore stale prices even after a successful 
   assert.equal(late.report.stats.settled,0);
   assert.equal(late.report.signals.length,2);
 });
+test('cloud trails use price times and cannot include future, repeated or conflicting marks',()=>{
+  const first=token(now,{priceAt:now-90_000});
+  const {state}=collectSetups([first],{},now);
+  const trail=state.trails[first.id];
+  assert.equal(trail[2][0][0],now-90_000);
+  const replay=token(now+10_000,{priceAt:now-90_000});
+  assert.equal(evaluateLive(replay,trail,[],now+10_000).sampleCount,0);
+  assert.deepEqual(collectSetups([replay],state,now+10_000).state.trails[first.id],trail);
+  const bad=token(now+minute,{reference:{source:'Jupiter',price:1.8,at:now+minute}});
+  const conflict=collectSetups([bad],state,now+minute);
+  assert.equal(conflict.state.trails[first.id],undefined);
+  assert.equal(conflict.state.log[0].last,now);
+});
 test('only Early qualifies for setup notifications, preserving watchlist danger alerts',()=>{
   const settings={enabled:true,mode:'setups',threshold:55,danger:true};
   const cooldowns=new Map();

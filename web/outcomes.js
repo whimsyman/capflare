@@ -1,5 +1,5 @@
 import {matches, DAY, HOUR, SIGNAL_GRACE, multiples, quoteTime, updateSignalWindows} from './signals.js';
-import {isFreshQuote} from './freshness.js';
+import {reliableQuote} from './freshness.js';
 
 export const labelStage = stage => ({Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Early:'Early setup',Building:'Building',Excluded:'Filtered out',Danger:'Danger'}[stage] || 'Momentum');
 export const earlyStage = t => t.stage==='Watch' || t.stage==='Accelerating';
@@ -13,8 +13,8 @@ export function priority(t) {
   return Math.max(t.earlyScore || 0,t.score);
 }
 export function sample(t) {
-  const {id,observedAt,price,liquidity,pairAddress,source}=t;
-  return {id,observedAt,price,liquidity,pairAddress,source,volume:{m5:t.volume.m5},
+  const {id,observedAt,priceAt,price,liquidity,pairAddress,source}=t;
+  return {id,observedAt,priceAt,price,liquidity,pairAddress,source,volume:{m5:t.volume.m5},
     buys:{m5:t.buys.m5},sells:{m5:t.sells.m5},
     jupiter:{holders:t.jupiter?.holders,traders:t.jupiter?.traders,updatedAt:t.jupiter?.updatedAt},
     gecko:{traders:t.gecko?.traders}};
@@ -57,7 +57,7 @@ export function stats(log,now=Date.now()) {
 export function alertState(tokens, settings, filters, saved, prior, cooldowns, now) {
   const active=new Map(), fresh=[];
   for(const t of tokens) {
-    if(!isFreshQuote(t,now)) continue;
+    if(!reliableQuote(t,now)) continue;
     const hazard=t.stage==='Danger' && settings.danger && saved(t.id);
     if(!hazard && (settings.onlySaved ? !saved(t.id) : !matches(t,filters))) continue;
     const rightStage=settings.mode==='all' || (settings.mode==='early' ? earlyStage(t) : t.stage==='Breakout');
@@ -79,4 +79,45 @@ export function alertState(tokens, settings, filters, saved, prior, cooldowns, n
 export function eventLog(t,now) {
   return {id:t.id,symbol:t.symbol,time:now,score:signalScore(t),cap:t.marketCap,stage:t.stage,
     address:t.address,chain:t.chain,reason:t.stage==='Danger'?t.flags[0]:t.reasons?.[0]};
+}
+
+// Only compare fully elapsed checkpoints, including the collection grace
+// period. Earlier successful marks must not get a head start over misses.
+export function checkpointStats(entries, now=Date.now()){
+  const valid=entries.filter(e=>Number.isSafeInteger(e.start) && now-e.start<=14*DAY &&
+    Number.isFinite(e.price) && e.price>0);
+  return [15,60,360,1440].map(minutes=>{
+    let elapsed=0;
+    const moves=[];
+    for(const e of valid){
+      if(now<e.start+minutes*60_000+SIGNAL_GRACE)continue;
+      elapsed++;
+      const exit=minutes===1440?(e.final?e.current:null):e.checkpoints?.[minutes];
+      const move=exit/e.price-1;
+      if(Number.isFinite(exit) && exit>0 && Number.isFinite(move))moves.push(move);
+    }
+    moves.sort((a,b)=>a-b);
+    const n=moves.length,mid=Math.floor(n/2);
+    const quantile=q=>moves[Math.floor(q*(n-1))]??null;
+    return {minutes,elapsed,n,up:moves.filter(x=>x>0).length,
+      median:n?(moves[mid]+moves[Math.floor((n-1)/2)])/2:null,
+      lower:quantile(.25),upper:quantile(.75)};
+  });
+}
+
+export function signalHistory(log,now=Date.now()){
+  const groups=new Map();
+  for(const e of log){
+    if(!e.chain || !['Watch','Accelerating','Breakout'].includes(e.stage))continue;
+    const key=e.chain+':'+e.stage;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(e);
+  }
+  const rows=[];
+  for(const group of groups.values()){
+    const {chain,stage}=group[0];
+    const results=checkpointStats(group,now).filter(r=>r.n>=20 && r.n>=r.elapsed*.85);
+    if(results.length)rows.push({chain,stage,results});
+  }
+  return {overall:checkpointStats(log,now),groups:rows};
 }

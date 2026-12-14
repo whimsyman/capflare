@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSeries} from '../web/plots.js';
+import {createMonitor} from '../web/monitor.js';
+import {measure} from '../web/signals.js';
 import {activeEntries,alertState,followSignals,stats,priority} from '../web/outcomes.js';
 import {DAY,HOUR,defaults} from '../web/signals.js';
 const start=Date.UTC(2026,11,14);
@@ -139,4 +141,83 @@ test('stale, future and missing timestamps cannot open or close a watch or trigg
     assert.equal(log[0].current,1);
     assert.equal(alertState([t],settings,defaults,()=>true,new Map(),new Map(),start+DAY).fresh.length,0);
   }
+});
+
+const monitor=()=>createMonitor({get:(_,value)=>value,store:()=>{}});
+const pool='0x'+'b'.repeat(40);
+function market(i,now=Date.now()-30_000){
+  const address='0x'+i.toString(16).padStart(40,'0');
+  return measure({...asset,id:'base:'+address,chain:'base',address,
+    source:'DEX Screener',pairAddress:pool,priceAt:now,createdAt:now-DAY},now);
+}
+function dexResponse(addresses,at,price=2){
+  return Response.json(addresses.map(address=>({
+    chainId:'base',baseToken:{address,symbol:'TEST'},pairAddress:pool,
+    priceUsd:price,marketCap:60000,liquidity:{usd:10000},volume:{m5:12}
+  })),{headers:{date:new Date(at).toUTCString()}});
+}
+test('rapid batches include the open market, highlights and absent watched contracts within 24 slots',async t=>{
+  const rows=Array.from({length:32},(_,i)=>market(i));
+  const watched=market(50);
+  const requested=[];
+  const feed=monitor();
+  t.mock.method(globalThis,'fetch',async url=>{
+    const addresses=new URL(url).pathname.split('/').at(-1).split(',');
+    requested.push(...addresses);
+    return dexResponse(addresses,Date.now());
+  });
+  const highlights=rows.slice(-4,-1);
+  const result=await feed.fast(rows,[watched],rows.at(-1),defaults,false,highlights);
+  assert.equal(requested.length,24);
+  assert.equal(feed.fastCount,24);
+  assert.equal(result.length,33);
+  for(const t of [rows.at(-1),...highlights,watched]){
+    assert.ok(requested.includes(t.address));
+    const current=result.find(r=>r.id===t.id);
+    assert.equal(current.price,2);
+    assert.equal(current.marketCap,60000);
+    assert.equal(current.volume.m5,12);
+    assert.equal(current.buys.m5,null);
+    assert.equal(current.change.h1,null);
+    assert.equal(current.observedAt,feed.lastFast);
+  }
+});
+
+test('a cached priority response cannot re-date or roll back a fresher market snapshot',async t=>{
+  const feed=monitor();
+  const now=Math.floor(Date.now()/1000)*1000;
+  const row=market(100,now-10_000);
+  let at=now-30_000;
+  t.mock.method(globalThis,'fetch',async()=>dexResponse([row.address],at));
+  for(at of [now-30_000,now-10_000,now-180_000]){
+    const [result]=await feed.fast([row],[],row,defaults);
+    assert.equal(result.price,1);
+    assert.equal(result.observedAt,row.observedAt);
+    assert.equal(result.priceAt,row.priceAt);
+  }
+  assert.equal(feed.fastCount,0);
+  assert.equal(feed.fastFailed,true);
+});
+
+test('full scans preserve newer priority prices and only retain missing watched quotes until expiry',async t=>{
+  const feed=monitor(),now=Date.now();
+  const newer=market(101,now-5000),missing=market(102),expired=market(103,now-180_000);
+  const other=market(104);
+  const enriched=Promise.withResolvers();
+  t.mock.method(globalThis,'fetch',async url=>{
+    const path=new URL(url).pathname;
+    if(path.startsWith('/tokens/v1/'))return dexResponse([newer.address,other.address],now-15_000);
+    if(path.endsWith('/capflare-scan'))return Response.json({asOf:now,version:2,signals:[]});
+    if(path.endsWith('.json'))return Response.json({events:[],trades:[],hot:[],new:[],graduations:[]});
+    if(path.includes('/networks/'))return Response.json({included:[],data:[]});
+    return Response.json([]);
+  });
+  const {tokens}=await feed.scan([missing,expired,other],[],newer,[],enriched.resolve,[newer,missing,expired,other]);
+  await enriched.promise;
+  assert.equal(tokens.length,3);
+  assert.equal(tokens.find(t=>t.id===newer.id).observedAt,newer.observedAt);
+  assert.equal(tokens.find(t=>t.id===newer.id).price,1);
+  assert.equal(tokens.find(t=>t.id===missing.id).observedAt,missing.observedAt);
+  assert.equal(tokens.find(t=>t.id===other.id).price,2);
+  assert.ok(!tokens.some(t=>t.id===expired.id));
 });

@@ -1,5 +1,5 @@
 import { assess, changes, earlyFlow } from './flow.js';
-import { isFreshQuote } from './freshness.js';
+import { reliableQuote } from './freshness.js';
 
 // Ratios use the previous *non-overlapping* five-minute intervals as a baseline.
 const clamp = x => Math.max(0, Math.min(x, 1));
@@ -12,7 +12,11 @@ export const logThreshold = 70;
 
 export function measure(token, now = Date.now(), previous = null) {
   const {change, volume, buys, sells, liquidity, createdAt, marketCap} = token;
-  const age = createdAt ? Math.max(0, now - createdAt) : null;
+  const at = quoteTime({...token, observedAt:now});
+  const age = createdAt ? Math.max(0, at - createdAt) : null;
+  // A delayed response can arrive after a newer price. It cannot use the
+  // newer mark as a baseline for liquidity, volume or participation growth.
+  const prior = previous && at - quoteTime(previous) >= 30_000 ? previous : null;
   const trades = buys.m5 != null && sells.m5 != null ? buys.m5 + sells.m5 : null;
   const buyShare = trades ? buys.m5 / trades : null;
   const preceding = volume.h1 == null || volume.m5 == null ? 0 : volume.h1 - volume.m5;
@@ -34,9 +38,9 @@ export function measure(token, now = Date.now(), previous = null) {
     ['Liquidity', Math.round(10 * depth + 5 * relativeDepth), 15],
   ];
   const measured = {...token, observedAt:now, age, trades, buyShare, acceleration, parts,
-    ...changes(token, now, previous)};
+    ...changes(token, now, prior)};
   Object.assign(measured, assess(measured));
-  if (!isFreshQuote(measured, now)) measured.eligible = false;
+  if (!reliableQuote(measured, now)) measured.eligible = false;
   const gross = parts.reduce((n, part) => n + part[1], 0);
   const deduction = Math.round(measured.riskScore * .35) + (change.m5 < -5 ? 15 : 0);
   measured.score = Math.max(0, Math.min(measured.eligible ? 100 : 54, gross - deduction));
@@ -65,7 +69,9 @@ export const groups = {
 export function freshQuotesById(tokens, now) {
   const quotes = new Map();
   for (const t of tokens) {
-    if (isFreshQuote(t, now) && t.observedAt > (quotes.get(t.id)?.observedAt ?? 0)) quotes.set(t.id, t);
+    if (!reliableQuote(t, now)) continue;
+    const previous = quotes.get(t.id);
+    if (!previous || quoteTime(t) > quoteTime(previous)) quotes.set(t.id, t);
   }
   return quotes;
 }

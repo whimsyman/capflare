@@ -119,6 +119,14 @@ test('same Jupiter timestamp and outdated observations never imply new wallet gr
   assert.ok(stale.staleFlow);
 });
 
+test('an earlier price received later cannot imply growth from a more recent pool snapshot', () => {
+  const prior = measure({ ...token, price:.5, liquidity:12000 }, now - minute);
+  const current = measure({ ...token, priceAt:now - 90_000 }, now, prior);
+  assert.equal(current.moveSince, null);
+  assert.equal(current.liquidityChange, null);
+  assert.equal(current.age, 2 * HOUR - 90_000);
+});
+
 test('a breakdown in liquidity, ownership risk or manipulation clues overrides high apparent momentum', () => {
   const previous = measure({ ...token, liquidity: 40_000 }, now - minute);
   const declining = measure(token, now, previous);
@@ -194,6 +202,16 @@ test('only eligible positive signals with real buys and sells open a tracking wi
   assert.equal(next.log.length, 1);
   assert.equal(next.log[0].price, 1);
   assert.equal(next.log[0].current, 1.4);
+});
+
+test('a competing source can block both signal entry and updates to the observed peak', () => {
+  const conflict = { source:'DEX Screener', reference:{source:'Jupiter',price:2,at:now} };
+  assert.equal(observed(conflict).eligible, false);
+  assert.equal(trackSignals([], [{ ...signal, ...conflict }], now).log.length, 0);
+  const {log} = trackSignals([], [signal], now);
+  trackSignals(log, [{ ...signal, ...conflict, price: 5, observedAt: now + minute }], now + minute);
+  assert.equal(log[0].peak, 1);
+  assert.equal(log[0].last, now);
 });
 
 test('losses stay recorded even after a token drops out of the filters and peaks are preserved', () => {

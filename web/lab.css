@@ -92,3 +92,13 @@
   .lab-values{grid-template-columns:repeat(2,minmax(0,1fr))}
   .lab .lab-ledger :is(th,td){font-size:11px;padding-left:3px}
 }
+
+.checkpoint-view{overflow-x:auto;margin:3px 0}
+.checkpoint-view table{min-width:0;width:100%;font-size:12px}
+.checkpoint-view table :is(th,td){height:33px;padding:3px 5px;text-align:right;font-weight:500;white-space:nowrap}
+.checkpoint-view table th:first-child{text-align:left}
+.checkpoint-view table tbody th{color:var(--fg)}
+@media(max-width:555px){
+  .checkpoint-view table :is(th,td){font-size:11px;padding:3px}
+  .checkpoint-view tr>:last-child{display:none}
+}

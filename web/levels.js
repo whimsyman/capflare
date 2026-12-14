@@ -1,4 +1,5 @@
 import { isFreshQuote, comparison } from './freshness.js';
+import { quoteTime } from './signals.js';
 import { chainName, dateTime, esc, icon, price, short } from './ui.js';
 
 const KEY = 'levels';
@@ -22,9 +23,10 @@ function restore(data) {
 export function crossedLevel(rule, before, after, now) {
   if (!fresh(after, now) || !before || before.id !== rule.id || after.id !== rule.id ||
       !positive(before.price) || !Number.isSafeInteger(before.observedAt) ||
-      (after.priceAt ?? after.observedAt) <= Math.max(rule.createdAt, before.priceAt ?? before.observedAt) ||
-      after.observedAt - before.observedAt > 120_000 ||
+      after.observedAt <= before.observedAt || after.observedAt - before.observedAt > 120_000 ||
       before.pairAddress !== after.pairAddress || before.source !== after.source) return false;
+  const from = quoteTime(before), to = quoteTime(after);
+  if (!Number.isSafeInteger(from) || to <= Math.max(rule.createdAt, from) || to - from > 120_000) return false;
   return rule.direction === 'above' ? before.price < rule.target && after.price >= rule.target :
     before.price > rule.target && after.price <= rule.target;
 }
@@ -82,7 +84,7 @@ export function createLevels({ show, close, toast, openToken, get, store }) {
         continue;
       }
       if (fresh(t, now) && t.observedAt > (previous?.observedAt ?? 0) &&
-          (t.priceAt ?? t.observedAt) > (previous?.priceAt ?? previous?.observedAt ?? 0)) {
+          (!previous || quoteTime(t) > quoteTime(previous))) {
         next.set(t.id, t);
       }
     }

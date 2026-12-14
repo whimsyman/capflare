@@ -1,4 +1,6 @@
 // The same read-only, keyless feed runs in the browser, desktop app and worker.
+import {isFreshQuote} from './freshness.js';
+
 const DEX = 'https://api.dexscreener.com';
 const JUP = 'https://api.jup.ag/tokens/v2';
 const GECKO = 'https://api.geckoterminal.com/api/v2/networks';
@@ -86,12 +88,12 @@ function quote(asset, pair, source) {
   };
 }
 
-function fromJupiter(asset, token) {
+function fromJupiter(asset, token, receivedAt) {
   const stats = { m5: token.stats5m, h1: token.stats1h, h6: token.stats6h, h24: token.stats24h };
   const recent = stats.m5 || {};
   const audit = token.audit || {};
   const updatedAt = positive(Date.parse(token.updatedAt));
-  if (asset.jupiter?.updatedAt && asset.jupiter.updatedAt >= updatedAt) return null;
+  if (updatedAt > Date.now() || (asset.jupiter?.updatedAt && asset.jupiter.updatedAt >= updatedAt)) return null;
   // Attach these optional token-level indicators to DEX quotes too. Absence
   // of a Jupiter rating must remain distinct from a low or zero rating.
   asset.jupiter = {
@@ -126,9 +128,9 @@ function fromJupiter(asset, token) {
       buys: stats[key]?.numBuys, sells: stats[key]?.numSells
     }]))
   }, 'Jupiter');
-  if (result && updatedAt) {
-    result.priceAt=updatedAt;
-    asset.reference={source:'Jupiter',price:result.price,at:updatedAt};
+  if (result) {
+    result.priceAt=updatedAt ?? receivedAt;
+    if (updatedAt) asset.reference={source:'Jupiter',price:result.price,at:updatedAt};
   }
   return result;
 }
@@ -146,8 +148,27 @@ function fromGecko(asset, token, pool) {
 
 function keepDeepest(map, token) {
   if (!token) return;
-  const current = map.get(token.id);
-  if (!current || (token.liquidity ?? -1) > (current.liquidity ?? -1)) map.set(token.id, token);
+  const prior = map.get(token.id);
+  if (prior) {
+    const now = Date.now();
+    const fresh = current(token, now);
+    const priorFresh = current(prior, now);
+    if (fresh !== priorFresh ? !fresh : (token.liquidity ?? -1) <= (prior.liquidity ?? -1)) return;
+  }
+  map.set(token.id, token);
+}
+
+// The feed returns raw provider quotes, before measure() sets observedAt.
+const current = (quote,now=Date.now()) => quote && isFreshQuote({...quote,observedAt:now},now);
+
+// HTTP Date may be absent in a browser. When available, retain the original
+// response time across polls even if its CDN resets or hides the Age header.
+function responseTime(response) {
+  const now=Date.now();
+  const age=Number(response.headers?.get('age'));
+  const date=Date.parse(response.headers?.get('date'));
+  return Math.min(Number.isFinite(date) && date>0 ? date : now,
+    now-(Number.isFinite(age) && age>0 ? Math.round(age*1000) : 0));
 }
 
 function list(items) {
@@ -187,19 +208,17 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
     return asset;
   }
 
-  async function request(provider, url, accept) {
+  async function request(provider, url, accept, timeoutMs=4200) {
     try {
-      const timeout = AbortSignal.timeout(4200);
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(url, {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         cache: 'no-store',
         credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error'
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      const body=await response.json();
-      // Some providers expose CDN age. In a browser it may be hidden by CORS.
-      const age=Number(response.headers?.get('age'));
-      accept(body, Date.now()-(Number.isFinite(age) && age>0 ? Math.round(age*1000) : 0));
+      const at=responseTime(response);
+      accept(await response.json(),at);
       sources.add(provider);
     } catch {
       signal?.throwIfAborted();
@@ -235,7 +254,7 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
         const fallback = fromGecko(asset, token, pool);
         if (fallback) fallback.priceAt=at;
         keepDeepest(alternatives, fallback);
-        if (!fallback?.pairAddress) continue;
+        if (!fallback?.pairAddress || !current(fallback)) continue;
         const flow = pool.attributes.transactions?.m5;
         geckoPools.set(asset.id + ':' + fallback.pairAddress, {
           traders: amount(flow?.unique_traders), buyers: amount(flow?.buyers), sellers: amount(flow?.sellers)
@@ -254,14 +273,15 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
     ),
     // Four discovery calls plus one batch lookup per normal minute.
     ...['toptrending', 'toptraded', 'toporganicscore', 'recent'].map(category =>
-      request('Jupiter', JUP + '/' + category + (category === 'recent' ? '' : '/5m?limit=100'), data => {
+      request('Jupiter', JUP + '/' + category + (category === 'recent' ? '' : '/5m?limit=100'), (data,at) => {
         for (const t of list(data)) {
           if (t?.mcap > 10_000_000) continue;
           const asset = add('solana', t?.id, t?.icon);
           if (!asset) continue;
           if (category === 'recent') newListings.add(asset.id);
-          const candidate = fromJupiter(asset, t);
-          if (candidate) alternatives.set(asset.id, candidate);
+          const candidate = fromJupiter(asset, t,at);
+          if (candidate && alternatives.get(asset.id)?.source==='Jupiter') alternatives.set(asset.id, candidate);
+          else keepDeepest(alternatives, candidate);
         }
       })
     ),
@@ -319,15 +339,16 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   const lookups = (groups.get('solana') || []).filter(address =>
     !assets.get('solana:' + address).jupiter && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)
   ).slice(0, 100);
-  if (lookups.length && sources.has('Jupiter')) {
-    batches.push(request('Jupiter', JUP + '/search?query=' + lookups.join(','), data => {
+  function searchJupiter(addresses,timeoutMs) {
+    return request('Jupiter', JUP + '/search?query=' + addresses.join(','), (data,at) => {
       for (const t of list(data)) {
-        if (!lookups.includes(t?.id)) continue;
+        if (!addresses.includes(t?.id)) continue;
         const asset = add('solana', t.id, t.icon);
-        keepDeepest(alternatives, fromJupiter(asset, t));
+        keepDeepest(alternatives, fromJupiter(asset, t,at));
       }
-    }));
+    },timeoutMs);
   }
+  if (lookups.length && sources.has('Jupiter')) batches.push(searchJupiter(lookups));
   // Priority scans can check a whole Solana batch in one additional request.
   // Use SOL as a block-height reference to reject old last-swap prices.
   if (checkPrices && !discoverMarkets && groups.has('solana')) {
@@ -348,15 +369,24 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   await Promise.all(batches);
   signal?.throwIfAborted();
 
+  // A reference price alone cannot supply cap, trades or volume. Use a
+  // complete token snapshot only if the pool lookup failed or has expired.
+  if (!discoverMarkets && checkPrices) {
+    const missing=lookups.filter(address=>!current(quotes.get('solana:'+address)));
+    if (missing.length) await searchJupiter(missing,2500);
+  }
+  const fetchedAt=Date.now();
   for (const [id, token] of alternatives) {
-    if (!quotes.has(id)) quotes.set(id, token);
+    const primary=quotes.get(id);
+    if (!primary || (!current(primary,fetchedAt) && current(token,fetchedAt))) quotes.set(id, token);
   }
   for (const [id, token] of quotes) {
     const asset = assets.get(id);
     token.image ||= asset.image;
     token.boosted ||= Boolean(asset.boosted);
     if (asset.jupiter) token.jupiter = asset.jupiter;
-    if (asset.reference && token.source!=='Jupiter') token.reference=asset.reference;
+    if (token.source==='Jupiter') delete token.reference;
+    else if (asset.reference) token.reference=asset.reference;
     else if (token.source==='DEX Screener' && alternatives.get(id)?.source==='GeckoTerminal') {
       const other=alternatives.get(id);
       token.reference={source:other.source,price:other.price,at:other.priceAt};
@@ -372,7 +402,7 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   }
   if (!quotes.size) throw new Error('No fresh market quotes were available. Please retry in a minute.');
   return {
-    tokens: [...quotes.values()].sort((a, b) => a.id.localeCompare(b.id)), fetchedAt: Date.now(),
+    tokens: [...quotes.values()].sort((a, b) => a.id.localeCompare(b.id)), fetchedAt,
     sources: [...sources].sort(), warnings: [...warnings].sort()
   };
 }

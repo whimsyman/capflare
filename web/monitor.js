@@ -10,9 +10,17 @@ import {observe,recentQuotes} from './plots.js';
 import {evaluateLive,rankedSetups} from './radar.js';
 
 const prioritySort=(a,b)=>priority(b)-priority(a)||b.earlyScore-a.earlyScore||b.volume.m5-a.volume.m5;
+const priceTime=t=>t.priceAt??t.observedAt;
+
+function latestReference(quote,prior,now){
+  return [quote.reference,prior?.reference]
+    .filter(ref=>ref && ref.source!==quote.source && ref.at<=now && now-ref.at<=120_000)
+    .sort((a,b)=>b.at-a.at)[0];
+}
+
 export function createMonitor({get,store}) {
   const tracker=createWalletTracker(get('wallet-cache',{}));
-  let walletScan=null, cloudScan=null, references=get('reference',[]), previous=new Map();
+  let walletScan=null, cloudScan=null, references=get('reference',[]), previous=new Map(), scanVersion=0;
   const m={report:get('report',null), wallets:null, lastFast:0, fastCount:0, fastFailed:false, cloudError:false,
     walletBusy:false, walletFailed:false};
   let ids=currentListings(m.report?.phantom);
@@ -50,7 +58,26 @@ export function createMonitor({get,store}) {
   function rescore(rows){
     return rows.map(t=>enrich(t,t.observedAt)).sort(prioritySort);
   }
-  async function scan(watches,log,current,following,update){
+  // A full discovery and a smaller priority request can hit different caches.
+  // Keep the complete newer snapshot, including its original observation time.
+  function latest(quote,prior,now,rapid=false){
+    if(prior && isFreshQuote(prior,now) && priceTime(prior)>=priceTime(quote)) {
+      const reference=latestReference(prior,quote,now);
+      return reference===prior.reference ? prior : {...prior,reference};
+    }
+    const row={...quote,reference:latestReference(quote,prior,now)};
+    if(rapid && prior) {
+      // Only retain slower inputs when they refer to the same asset and pool.
+      // An earlier snapshot must never fill in missing price, cap or volume.
+      row.jupiter??=prior.jupiter;
+      if(quote.pairAddress && quote.pairAddress===prior.pairAddress)row.gecko??=prior.gecko;
+      row.boosted ||= prior.boosted;
+      row.image ||= prior.image;
+    }
+    return enrich(row,now);
+  }
+  async function scan(watches,log,current,following,update,tokens=[]){
+    scanVersion++;
     const keep=activeEntries(log,Date.now());
     const snapshots=references.filter(s=>Date.now()-s.at<=600_000);
     previous=new Map();
@@ -65,8 +92,20 @@ export function createMonitor({get,store}) {
     const extra=cached?listingTokens(ids):synced.then(()=>listingTokens(ids));
     const data=await fetchMarkets({extra,watchlist:[...watches,...keep,...(current?[current]:[])]});
     const now=data.fetchedAt;
-    const rows=data.tokens.map(t=>enrich(t,now)).filter(t=>isFreshQuote(t,now)).sort(prioritySort);
-    if(!rows.length) throw new Error('All market snapshots have expired');
+    if(!data.tokens.some(t=>isFreshQuote({...t,observedAt:now},now)))throw new Error('All market snapshots have expired');
+    const prior=new Map(tokens.map(t=>[t.id,t]));
+    if(current)prior.set(current.id,current);
+    const rows=data.tokens.map(t=>latest(t,prior.get(t.id),now)).filter(t=>isFreshQuote(t,now));
+    // Do not evict an open detail or watchlist quote during a partial outage.
+    // It retains its timestamp and expires on the normal schedule.
+    const included=new Set(rows.map(t=>t.id));
+    for(const item of [current,...watches]){
+      const t=prior.get(item?.id);
+      if(!t || included.has(t.id) || !isFreshQuote(t,now))continue;
+      included.add(t.id);
+      rows.push(t);
+    }
+    rows.sort(prioritySort);
     const reliable=rows.filter(t=>reliableQuote(t,now));
     observe(reliable,now);
     if(!snapshots.length || now-snapshots.at(-1).at>=45_000){
@@ -78,10 +117,11 @@ export function createMonitor({get,store}) {
     Promise.all([synced,pullWallets(rows,following)]).then(()=>update(now));
     return {...data,tokens:rows};
   }
-  async function fast(tokens,watches,current,filters,phantomOnly=false){
+  async function fast(tokens,watches,current,filters,phantomOnly=false,highlights=[]){
+    const version=scanVersion;
     const selection=new Map();
     const visible=phantomOnly?tokens.filter(t=>listed(t)):tokens;
-    for (const t of [current,...watches.slice(0,12),...rankedSetups(visible).slice(0,7),...visible.filter(t=>matches(t,filters)),...visible]) {
+    for (const t of [current,...highlights.slice(0,3),...watches.slice(0,12),...rankedSetups(visible).slice(0,7),...visible.filter(t=>matches(t,filters)),...visible]) {
       if(t?.id)selection.set(t.id,t);
       if(selection.size>=24)break;
     }
@@ -91,26 +131,34 @@ export function createMonitor({get,store}) {
       m.fastFailed=false;
       return tokens;
     }
-    const data=await fetchFastQuotes({checkPrices:true,watchlist:[...selection.values()],signal:AbortSignal.timeout(8000)});
-    const fresh=new Map(data.tokens.map(t=>[t.id,t]));
+    let data;
+    try {
+      data=await fetchFastQuotes({checkPrices:true,watchlist:[...selection.values()],signal:AbortSignal.timeout(8000)});
+    } catch(error) {
+      if(version!==scanVersion)return tokens;
+      m.fastCount=0;
+      m.lastFast=0;
+      m.fastFailed=true;
+      throw error;
+    }
+    if(version!==scanVersion)return tokens;
+    const result=new Map(tokens.map(t=>[t.id,t]));
     const applied=[];
-    const result=tokens.map(t=>{
-      const quote=fresh.get(t.id);
-      if(!quote || quote.priceAt < (t.priceAt ?? t.observedAt))return t;
-      // Carry only the slower, token-wide audit inputs. Never reuse old pool prices.
-      const update=enrich({...quote,reference:quote.reference ?? t.reference,jupiter:t.jupiter,gecko:quote.pairAddress===t.pairAddress?t.gecko:undefined,boosted:t.boosted||quote.boosted,
-        image:quote.image||t.image},data.fetchedAt);
-      if(!isFreshQuote(update,data.fetchedAt))return t;
+    for(const quote of data.tokens){
+      // A watched contract may have been absent from the last full scan.
+      if(!selection.has(quote.id) || !isFreshQuote({...quote,observedAt:data.fetchedAt},data.fetchedAt))continue;
+      const update=latest(quote,result.get(quote.id),data.fetchedAt,true);
+      if(!isFreshQuote(update,data.fetchedAt))continue;
+      result.set(update.id,update);
       applied.push(update);
-      return update;
-    });
+    }
     m.fastCount=applied.length;
+    m.lastFast=applied.length?data.fetchedAt:0;
     if(applied.length){
-      m.lastFast=data.fetchedAt;
       observe(applied.filter(t=>reliableQuote(t,data.fetchedAt)),data.fetchedAt);
     }
     m.fastFailed=!applied.length;
-    return result.sort(prioritySort);
+    return [...result.values()].sort(prioritySort);
   }
   async function lookup(chain,address){
     const data=await fetchFastQuotes({checkPrices:true,watchlist:[{chain,address}],signal:AbortSignal.timeout(8000)});

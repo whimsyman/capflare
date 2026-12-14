@@ -102,6 +102,7 @@ function chartElement(id) {
     querySelector: key => children?.[key] || null, querySelectorAll: () => [],
     contains: el => Object.values(children || {}).includes(el),
     set innerHTML(html) {
+      this.html=html
       if (this.contains(ownerDocument.activeElement)) ownerDocument.activeElement = null
       children = {
         '.plot': {
@@ -150,4 +151,64 @@ test('late history and dialog refreshes preserve keyboard inspection by timestam
   assert.equal(refreshed.dataset.inspectedTime, String(at - 40_000))
   refreshed.onblur()
   assert.equal(refreshed.dataset.inspectedTime, undefined)
+})
+
+test('a verified cloud baseline supplies cap changes only for the selected pool and source',()=>{
+  const row={source:token.source,pairAddress:token.pairAddress,id:token.id,cap:40_000}
+  const data=buildSeries(token,1,'cap',[],[],[
+    point(60,10,{...row,pairAddress:'wrong'}),point(60,21,{...row,source:'Jupiter'}),
+    point(59,1,row),point(56,1,{...row,cap:52_000})
+  ])
+  assert.equal(data.delta,100)
+  assert.deepEqual(data.points.map(p=>p.value),[40_000,52_000,80_000])
+  assert.equal(data.segments[0].length,2)
+  assert.equal(data.segments.length,2)
+})
+
+test('a thinly traded pool has continuous confirmed idle intervals without fabricated candles or changes',()=>{
+  const bars=Object.assign([point(5,1),point(1,1.8)],{
+    source:'GeckoTerminal',pairAddress:token.pairAddress,intervalMs:minute,
+    idle:[point(4,1),point(3,1),point(2,1)]
+  })
+  const s=buildSeries(token,1/12,'price',[],bars,[])
+  assert.equal(s.measured,3)
+  assert.equal(s.points.length,6)
+  assert.equal(s.segments.length,1)
+  assert.equal(s.points.filter(p=>p.idle).length,3)
+  assert.equal(candleSeries(token,1/12,bars).points.length,0)
+  assert.equal(periodChange(token,1/12,'price',[],Object.assign([],{idle:bars.idle})).change,30)
+})
+
+test('scanner previews use the archive without spending candle calls or stretching a flat series',async t=>{
+  const at=Date.now(), id='solana:cardPreviewTest'
+  const row={...token,observedAt:at,id,buys:{h1:0},sells:{h1:5}}
+  const element={dataset:{plot:id},isConnected:true,classList:{contains:()=>false,add(){},remove(){}}}
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({asset:id,
+    points:Array.from({length:20},(_,i)=>[at-(i+1)*3*minute,2,80000,row.pairAddress,row.source])}))
+  await plot(element,row,1)
+  assert.equal(fetch.mock.callCount(),1)
+  assert.match(fetch.mock.calls[0].arguments[0],/\?asset=/)
+  assert.match(element.innerHTML,/5 sells/)
+  assert.doesNotMatch(element.innerHTML,/<svg/)
+  await plot(element,{...row,price:2.2},1)
+  assert.match(element.innerHTML,/class="trace"/)
+  assert.equal(fetch.mock.callCount(),1)
+})
+
+test('a sparse chart draws a labeled guide, keeps focus, and snaps the tooltip to a real price',async t=>{
+  const at=Date.now(),id='base:0xabcdef123456'
+  const current={...token,id,observedAt:at,change:{h1:-2}}
+  const el=chartElement(id)
+  t.mock.method(globalThis,'fetch',async url=>url.includes('?asset=') ?
+    Response.json({asset:id,points:[55,27,22].map(n=>[at-n*minute,2.2,83_000,current.pairAddress,current.source])}):
+    new Response(null,{status:429}))
+  await plot(el,current,1)
+  assert.equal(el.dataset.trend,'fall')
+  assert.match(el.html,/class="guide"/)
+  assert.match(el.html,/y-labels/)
+  assert.doesNotMatch(el.html,/NaN|Infinity|class="area"/)
+  const graph=el.querySelector('.plot')
+  graph.onpointermove({clientX:160})
+  assert.match(el.querySelector('output').textContent,/\$2\.2/)
+  assert.ok([55,27,22].some(n=>at-n*minute===Number(graph.dataset.inspectedTime)))
 })

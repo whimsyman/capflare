@@ -9,11 +9,11 @@ const percent = (value, base) => {
 };
 
 export function changes(t, now, previous) {
-  const ago = now - previous?.observedAt;
+  const ago = (t.priceAt ?? now) - (previous?.priceAt ?? previous?.observedAt);
   const prior = previous?.id === t.id && ago >= 30_000 && ago <= 10 * minute ? previous : null;
   const pair = prior && prior.source === t.source && prior.pairAddress === t.pairAddress ? prior : null;
   const j = t.jupiter || {};
-  const stale = j.updatedAt && now - j.updatedAt > 10 * minute;
+  const stale = j.updatedAt && (now - j.updatedAt > 5 * minute || j.updatedAt > now);
   const live = stale ? {} : j;
   const repeated = j.updatedAt != null && j.updatedAt === prior?.jupiter?.updatedAt;
   const windows = {};

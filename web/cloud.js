@@ -10,11 +10,19 @@ export async function getReport() {
 }
 export async function archive(id) {
   try {
-    const r=await fetch(endpoint+'?asset='+encodeURIComponent(id),{signal:AbortSignal.timeout(6500),credentials:'omit',referrerPolicy:'no-referrer'});
+    const r=await fetch(endpoint+'?asset='+encodeURIComponent(id),{cache:'no-store',signal:AbortSignal.timeout(6500),credentials:'omit',referrerPolicy:'no-referrer'});
     if (!r.ok) return [];
     const data=await r.json();
     if(data.asset!==id||!Array.isArray(data.points)) return [];
-    return data.points.filter(([time,p])=>Number.isFinite(time)&&Number.isFinite(p)&&p>0)
-      .map(([time,price,cap])=>({time,price,cap}));
+    return data.points.flatMap(row=>{
+      if(!Array.isArray(row))return [];
+      const [time,price,cap,pairAddress,source]=row;
+      if(!Number.isSafeInteger(time)||!Number.isFinite(price)||price<=0)return [];
+      const point={id,time,price,cap:Number.isFinite(cap)&&cap>0?cap:null};
+      if(pairAddress==null && source==null)return [point];
+      if(!['DEX Screener','GeckoTerminal','Jupiter'].includes(source))return [];
+      if(pairAddress!==null && !/^[\w-]{12,128}$/.test(pairAddress))return [];
+      return [{...point,pairAddress,source}];
+    });
   } catch {return [];}
 }

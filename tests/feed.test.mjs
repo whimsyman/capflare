@@ -235,3 +235,54 @@ test('directory identities request real quotes and stale cache ages are preserve
   assert.equal(result.tokens[0].price,0.002);
   assert.ok(result.fetchedAt-result.tokens[0].priceAt>=240000);
 });
+
+test('an expired DEX response yields to one complete fresh market snapshot',async t=>{
+  const at=Date.now()-10_000;
+  intercept(t,({pathname})=>{
+    if(pathname==='/tokens/v2/recent')return response([{
+      id:mint,updatedAt:new Date(at).toISOString(),usdPrice:0.006,mcap:180000,
+      liquidity:8200,stats5m:{numBuys:5,numSells:9,buyVolume:400,sellVolume:600}
+    }]);
+    if(pathname.startsWith('/tokens/v1/'))return {
+      ...response([pair]),headers:new Headers({date:new Date(at-240_000).toUTCString(),age:'10'})
+    };
+  });
+  const row=(await fetchMarkets()).tokens[0];
+  assert.equal(row.source,'Jupiter');
+  assert.equal(row.priceAt,at);
+  assert.equal(row.price,0.006);
+  assert.equal(row.marketCap,180000);
+  assert.equal(row.buys.m5,5);
+  assert.equal(row.volume.m5,1000);
+  assert.equal(row.change.h1,null);
+  assert.equal(row.pairAddress,null);
+  assert.equal(row.reference,undefined);
+});
+
+test('rapid fallback requests only absent mints and never splices a reference price into pool statistics',async t=>{
+  const id='FoXyMu5xwXre7zEoSvzViRk3nGawHUp9kUh97y2NDhcq';
+  const stamp=new Date(Date.now()-30_000).toUTCString();
+  const lookups=[];
+  intercept(t,({pathname,searchParams})=>{
+    if(pathname.startsWith('/tokens/v1/'))return response([pair]);
+    if(pathname==='/price/v3')return response({[mint]:{blockId:9999,usdPrice:0.002},[id]:{blockId:9998,usdPrice:0.004}});
+    if(pathname==='/tokens/v2/search'){
+      lookups.push(searchParams.get('query'));
+      return {...response([{id,usdPrice:0.005,mcap:150000,stats5m:{numBuys:13}},
+        {id:mint,usdPrice:999,mcap:999}]),headers:new Headers({date:stamp})};
+    }
+  });
+  const watchlist=[mint,id].map(address=>({chain:'solana',address}));
+  const {tokens}=await fetchFastQuotes({watchlist,checkPrices:true});
+  assert.deepEqual(lookups,[id]);
+  const pool=tokens.find(t=>t.address===mint),fallback=tokens.find(t=>t.address===id);
+  assert.equal(pool.marketCap,90000);
+  assert.equal(pool.price,0.002);
+  assert.equal(fallback.price,0.005);
+  assert.equal(fallback.priceAt,Date.parse(stamp));
+  assert.equal(fallback.source,'Jupiter');
+  assert.equal(fallback.marketCap,150000);
+  assert.equal(fallback.buys.m5,13);
+  assert.equal(fallback.volume.m5,null);
+  assert.equal(fallback.reference,undefined);
+});

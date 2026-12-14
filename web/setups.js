@@ -1,6 +1,7 @@
 // Price levels and demand evidence come from observations available at the
 // quote timestamp. No future prices, simulated candles or predicted returns.
-import { isFreshQuote } from './freshness.js';
+import { reliableQuote, comparison } from './freshness.js';
+import { quoteTime } from './signals.js';
 
 const MINUTE = 60_000;
 const finite = Number.isFinite;
@@ -15,22 +16,23 @@ const fmt = n => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
 // One quote per minute prevents the fast watchlist poll from multiplying
 // evidence. Keep only contiguous observations and stop at a change of pool.
 function priorSamples(t, history) {
-  if (!positive(t.observedAt) || !Array.isArray(history)) return [];
+  const at = quoteTime(t);
+  if (!positive(at) || !Array.isArray(history)) return [];
   const minutes = new Map();
   for (const p of history) {
     if (!p || p.estimate || p.estimated || !positive(p.price) || (p.id && p.id !== t.id)) continue;
-    const time = p.time ?? p.observedAt;
-    const age = t.observedAt - time;
+    const time = p.time ?? quoteTime(p);
+    const age = at - time;
     if (!finite(time) || age < 30_000 || age > 30 * MINUTE || time < t.createdAt) continue;
     const key = Math.floor((age + 30_000) / MINUTE);
     if (!minutes.has(key) || minutes.get(key).time < time) minutes.set(key, { ...p, time });
   }
   const samples = [];
-  let last = t.observedAt;
+  let last = at;
   for (const p of [...minutes.values()].sort((a, b) => b.time - a.time)) {
     if (last - p.time > 5.25 * MINUTE) break;
     if (p.pairAddress && p.pairAddress !== t.pairAddress) break;
-    if (p.id && p.source && t.source && p.source !== t.source) break;
+    if (p.source && t.source && p.source !== t.source) break;
     samples.push(p);
     last = p.time;
   }
@@ -45,7 +47,8 @@ function rangeOf(points) {
 
 function levels(t, samples) {
   const sampleCount = samples.length;
-  const span = sampleCount ? t.observedAt - samples.at(-1).time : 0;
+  const at = quoteTime(t);
+  const span = sampleCount ? at - samples.at(-1).time : 0;
   const stats = {
     sampleCount, windowMinutes: Math.round(span / MINUTE),
     support: null, breakout: null, rangePct: null, distancePct: null,
@@ -62,7 +65,7 @@ function levels(t, samples) {
   if (positive(t.price) && finite(position)) stats.rangePositionPct = position;
   // Split by elapsed time, not sample count. A sparse or entirely unchanged
   // half cannot establish narrowing volatility.
-  const middle = t.observedAt - span / 2;
+  const middle = at - span / 2;
   const recent = samples.filter(p => p.time >= middle);
   const older = samples.slice(recent.length);
   if ([recent, older].every(group =>
@@ -74,7 +77,8 @@ function levels(t, samples) {
 }
 
 function recentFlow(t, samples) {
-  const stale = t.staleFlow || (t.jupiter?.updatedAt && Math.abs(t.observedAt - t.jupiter.updatedAt) > 5 * MINUTE);
+  const at = quoteTime(t);
+  const stale = t.staleFlow || (t.jupiter?.updatedAt && Math.abs(at - t.jupiter.updatedAt) > 5 * MINUTE);
   const j = stale ? {} : t.jupiter || {};
   const buys = t.buys?.m5, sells = t.sells?.m5;
   const trades = finite(buys) && finite(sells) ? buys + sells : null;
@@ -83,7 +87,7 @@ function recentFlow(t, samples) {
   const buyVolumePct = positive(dollars) ? 100 * (j.buyVolume / dollars) : null;
   // Do not compare a 5m volume total with an overlapping 1m-old total.
   const prior = samples.find(p => {
-    const age = t.observedAt - p.time;
+    const age = at - p.time;
     return age >= 5 * MINUTE && age <= 6.5 * MINUTE && p.volume?.m5 >= 100;
   });
   const volume = t.volume?.m5;
@@ -94,7 +98,7 @@ function recentFlow(t, samples) {
   const volumeRatio = recentRatio ?? hourlyRatio;
   const volumeBasis = local != null ? 'Previous observed 5m' : recentRatio != null ? 'Jupiter 5m' :
     hourlyRatio != null ? 'Earlier hourly pace' : null;
-  const comparable = samples.find(p => p.liquidity > 0 && t.observedAt - p.time >= 3 * MINUTE);
+  const comparable = samples.find(p => p.liquidity > 0 && at - p.time >= 3 * MINUTE);
   const growth = (observed, reported) => finite(observed) ? observed : finite(reported) ? reported : null;
   const liquidityGrowth = change(t.liquidity, comparable?.liquidity) ??
     (stale ? null : growth(t.liquidityChange, j.liquidityChange));
@@ -119,8 +123,8 @@ export function evaluateSetup(t, history = [], now = Date.now(), {
   const { liquidity, marketCap, riskScore, wallet } = t;
   const volume = t.volume?.m5, m5 = t.change?.m5, h1 = t.change?.h1;
   const reasons = [], disqualifiers = [], missing = [];
-  const stale = !isFreshQuote(t, now);
-  if (stale) disqualifiers.push('Waiting for a fresh quote');
+  const unreliable = !reliableQuote(t, now);
+  if (unreliable) disqualifiers.push(comparison(t, now)?.conflict ? 'Price sources disagree' : 'Waiting for a fresh quote');
   if (!positive(t.price) || !finite(m5) || !finite(h1)) disqualifiers.push('Price history is incomplete');
   if (!positive(marketCap)) disqualifiers.push('Market cap unavailable');
   else if (marketCap < minCap || marketCap > maxCap) disqualifiers.push('Outside the market cap range');
@@ -187,7 +191,7 @@ export function evaluateSetup(t, history = [], now = Date.now(), {
   ];
   const total = parts.reduce((sum, [, points]) => sum + points, 0);
   const eligible = !disqualifiers.length;
-  const score = stale ? 0 : Math.max(0, Math.min(eligible ? 100 : 39,
+  const score = unreliable ? 0 : Math.max(0, Math.min(eligible ? 100 : 39,
     total - Math.round(.35 * (riskScore ?? 0))));
   const penalty = total - score;
   const contained = breakout ? rangePct <= 18 && t.price >= support && t.price <= breakout :

@@ -48,6 +48,7 @@ function launch() {
   app.setAppUserModelId('dev.justloofy.capflare')
   nativeTheme.themeSource = 'dark'
   Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { role: 'editMenu' },
     { label: 'View', submenu: [
       { role: 'reload' }, { type: 'separator' }, { role: 'resetZoom' },

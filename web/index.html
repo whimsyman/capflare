@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Scan micro-cap crypto markets for unusual volume, buying pressure and price momentum. Track signals and watch tokens as the market moves.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag https://coin-images.coingecko.com; connect-src 'self' https://api.dexscreener.com https://api.jup.ag https://api.geckoterminal.com https://damm-v2.datapi.meteora.ag https://pumpdata.fun https://ktxtutnhtgagjdiuooed.supabase.co/functions/v1/capflare-scan; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag https://coin-images.coingecko.com; connect-src 'self' https://api.dexscreener.com https://api.jup.ag https://api.geckoterminal.com https://api.kraken.com https://damm-v2.datapi.meteora.ag https://pumpdata.fun https://ktxtutnhtgagjdiuooed.supabase.co/functions/v1/capflare-scan; form-action 'none'; base-uri 'none'; object-src 'none'">
   <meta name="theme-color" content="#0b0d10">
   <title>Capflare · Breakout scanner</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
@@ -33,7 +33,7 @@
     <div class="tools">
       <button id="search" aria-label="Search tokens" title="Search tokens (/)"><i data-icon="search"></i><span>Search tokens</span><kbd>/</kbd></button>
       <button class="btn square" id="alerts" title="Alerts" aria-label="Alerts"><i data-icon="bell"></i></button>
-      <a class="btn primary" id="desktop" title="Download for Windows 64-bit" href="https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe" target="_blank" rel="noopener noreferrer"><i data-icon="download"></i><span>Desktop app</span></a>
+      <button class="btn primary" id="desktop" aria-haspopup="dialog" aria-label="Download Capflare for desktop"><i data-icon="download"></i><span>Desktop app</span></button>
     </div>
   </div></header>
   <main class="wrap">
@@ -48,6 +48,7 @@
       </div>
       <button id="coverage" data-do="feed" title="View price sources and directory coverage"></button>
     </section>
+    <section id="benchmarks" aria-label="Market benchmarks" hidden></section>
     <div id="notice" role="status"></div>
     <section id="leaders" aria-label="Market highlights"></section>
     <section id="controls" aria-label="Scanner filters"></section>

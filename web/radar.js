@@ -1,6 +1,7 @@
 import {evaluateSetup} from './setups.js';
 import {followSignals,stats} from './outcomes.js';
-import {isFreshQuote} from './freshness.js';
+import {reliableQuote} from './freshness.js';
+import {quoteTime} from './signals.js';
 
 const halfHour=30*60_000;
 // Keep short, same-pool histories for the 3-minute collector. Compact tuples
@@ -8,7 +9,8 @@ const halfHour=30*60_000;
 function prior(t,trail) {
   if(!Array.isArray(trail) || !t.pairAddress || trail[0]!==t.pairAddress ||
     trail[1]!==t.source || !Array.isArray(trail[2]))return [];
-  return trail[2].filter(row=>Array.isArray(row)&&row[0]<t.observedAt&&row[0]>=t.observedAt-halfHour);
+  const at=quoteTime(t);
+  return trail[2].filter(row=>Array.isArray(row)&&row[0]<at&&row[0]>=at-halfHour);
 }
 export function evaluateLive(t,trail,local,now){
   const points=prior(t,trail).map(([time,price,liquidity,m5,cap])=>({time,price,liquidity,volume:{m5},cap}));
@@ -24,9 +26,15 @@ export function collectSetups(tokens,previous,now){
   const trails={},old=previous?.trails||{};
   for(const t of tokens) {
     t.setup=evaluateLive(t,old[t.id],[],now);
-    if(!t.pairAddress||!isFreshQuote(t,now)||t.marketCap<5000||t.marketCap>2e6||t.liquidity<2500) continue;
-    const points=prior(t,old[t.id]);
-    points.push([t.observedAt,t.price,t.liquidity,t.volume.m5,t.marketCap]);
+    if(!t.pairAddress||!reliableQuote(t,now)||t.marketCap<5000||t.marketCap>2e6||t.liquidity<2500) continue;
+    const at=quoteTime(t),trail=old[t.id];
+    if(trail?.[0]===t.pairAddress && trail[1]===t.source && Array.isArray(trail[2]) &&
+        trail[2].at(-1)?.[0]>=at && trail[2].at(-1)[0]<=now) {
+      trails[t.id]=trail;
+      continue;
+    }
+    const points=prior(t,trail);
+    points.push([at,t.price,t.liquidity,t.volume.m5,t.marketCap]);
     trails[t.id]=[t.pairAddress,t.source,points.slice(-11)];
   }
   const ranked=rankedSetups(tokens);

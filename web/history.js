@@ -87,14 +87,24 @@ async function poolHistory({ chain, pairAddress, address }, range, signal) {
   const network = networks.get(chain)
   if (!network || typeof pairAddress !== 'string' || !/^[a-zA-Z0-9]{10,100}$/.test(pairAddress)) return []
   // Specify the token to avoid silently plotting the other side of the pool.
-  const url = `https://api.geckoterminal.com/api/v2/networks/${network}/pools/${pairAddress}/ohlcv/minute?aggregate=${range.interval}&limit=${range.limit}&currency=usd&token=${address}`
+  const url = `https://api.geckoterminal.com/api/v2/networks/${network}/pools/${pairAddress}/ohlcv/minute?aggregate=${range.interval}&limit=${range.limit}&currency=usd&token=${address}&include_empty_intervals=true`
   const result = await request(url, gecko, signal)
   const canonical = value => /^0x/i.test(value) ? String(value).toLowerCase() : value
   const sides = [result?.meta?.base?.address, result?.meta?.quote?.address]
   if (!sides.some(side => side && canonical(side) === canonical(address))) return []
   const pool = result.meta.pool?.address
   if (pool != null && canonical(pool) !== canonical(pairAddress)) return []
-  const points = closes(result.data?.attributes?.ohlcv_list, 1000, range)
+  const rows = result.data?.attributes?.ohlcv_list
+  const points = closes(rows, 1000, range)
+  // The provider can explicitly confirm a minute with no trades. Keep its
+  // carried close separate from swaps, OHLC bars, baselines and training.
+  if (Array.isArray(rows)) {
+    const quiet = rows.filter(r => Array.isArray(r) && r[5] === 0 &&
+      r[1] === r[4] && r[2] === r[4] && r[3] === r[4])
+    const active = new Set(points.map(p => p.time))
+    points.idle = closes(quiet.map(r => r.slice(0, 5)), 1000, range)
+      .filter(p => !active.has(p.time)).map(({time,price}) => ({time,price}))
+  }
   return Object.assign(points, { source: 'GeckoTerminal', estimated: false, pairAddress })
 }
 
@@ -123,7 +133,7 @@ async function pumpHistory(address, range, signal) {
   // quote. Keep the conversion visible, as it excludes historic SOL/USD drift.
   // Column 5 is the SOL amount. Column 6 is the provider's USD volume.
   const points = closes(rows, 1, range, rate, 6)
-  return Object.assign(points, { source: 'pumpdata.fun (token trades, ≈ USD at current SOL/USD)', estimated: true })
+  return Object.assign(points, { source: 'pumpdata.fun (token trades, ≈ USD at current SOL/USD)', estimated: true, solRate: rate })
 }
 
 async function meteoraHistory({ address, pairAddress }, range, signal) {
@@ -169,6 +179,7 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
   const currency = quote.address === wrappedSol ? 'SOL' : 'USDC'
   return Object.assign(closes(rows, 1000, bars, quote.price), {
     source: `Meteora DAMM v2 (≈ USD at current ${currency}/USD)`, estimated: true, pairAddress,
+    solRate: quote.address === wrappedSol ? quote.price : null,
   })
 }
 
@@ -180,8 +191,8 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
  * open, high, low, and volume in USD when supplied by the provider.
  * On success the array has .intervalMs, .source (credit this in the UI) and
  * .estimated (true for USD converted at a single reference price). Caller aborts
- * reject. Results stay in memory for one minute. Prefer just the first three
- * cards every few minutes plus user-requested details, not the full table.
+ * reject. Results stay in memory for one minute. Reserve provider calls for
+ * user-requested details. Scanner previews use collected quotes.
  */
 export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false } = {}) {
   signal?.throwIfAborted()

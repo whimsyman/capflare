@@ -5,7 +5,8 @@ import {createMonitor} from './monitor.js';
 import {fetchWallet} from './wallets.js';
 
 import {renderWallets,inspectWallet} from './wallet-ui.js';
-import {labHTML} from './lab.js';
+import {detectBuild,downloadOptions} from './downloads.js';
+import {labHTML,checkpointView} from './lab.js';
 import {renderPhantom,phantomTokenLink} from './phantom.js';
 import {stats,priority,labelStage,alertState,eventLog,followSignals,actionable,signalScore,earlyStage} from './outcomes.js';
 import {icon,esc,chainName,network,avatar,fmt,money,price,factor,pct,percent,ageText,short,dateTime,copy,scoreBadge} from './ui.js';
@@ -59,6 +60,10 @@ const titles = {setups:'Early setups',wallets:'Wallet radar',scanner:'Breakout s
 
 for (const i of $$('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
 if (isDesktop) $('#desktop').remove();
+else $('#desktop').onclick=async()=>{
+  const pick=await detectBuild();
+  if(!dialog.open)show('downloads','Get Capflare',downloadOptions(pick));
+};
 document.addEventListener('error',e=>{if(e.target.tagName==='IMG') e.target.remove();},true);
 
 function showStatus() {
@@ -122,6 +127,7 @@ function redraw(rapid=false) {
     const expires=(t.priceAt??t.observedAt)+120_000;
     if(expires>=now)expiresAt=Math.min(expiresAt,expires);
   }
+  for(const quote of currentBenchmarks(monitor.report,now))expiresAt=Math.min(expiresAt,quote.time+600_000);
   const directoryExpiry=monitor.report?.phantom?.at+45*60_000;
   if(directoryExpiry>=now)expiresAt=Math.min(expiresAt,directoryExpiry);
   if(!rapid || ['scanner','watchlist','setups'].includes(page)) render(rapid);
@@ -143,7 +149,7 @@ async function scan() {
   showStatus();
   if(!tokens.length) render();
   try {
-    const data=await monitor.scan([...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone);
+    const data=await monitor.scan([...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone,tokens);
     tokens=data.tokens;
     lastScan=data.fetchedAt;
     meta={sources:data.sources,warnings:data.warnings};
@@ -165,7 +171,8 @@ async function fastScan(){
   fastLoading=true;
   try{
     const before=tokens;
-    const result=await monitor.fast(before,[...levels.watchlist(),...watches],byId(detailID),filters,phantomOnly);
+    const featured=$$('#leaders [data-open]').map(el=>byId(el.dataset.open)).filter(Boolean);
+    const result=await monitor.fast(before,[...levels.watchlist(),...watches],byId(detailID),filters,phantomOnly,featured);
     if(lastStart!==version || loading || before!==tokens || monitor.fastFailed || !monitor.lastFast)return;
     tokens=result;
     record(tokens.filter(t=>t.observedAt===monitor.lastFast));
@@ -190,7 +197,7 @@ async function refreshWallets(){
   render();
 }
 function walletPage(){
-  renderWallets({report:monitor.wallets,following,toggle:toggleFollow,tokens,
+  renderWallets({report:monitor.wallets,failed:monitor.walletFailed,loading:monitor.walletBusy,following,toggle:toggleFollow,tokens,
     openToken:id=>details(id),toast,refresh:refreshWallets,lookup:fetchWallet});
   renderPhantom($('#phantom-panel'),{following,follow:toggleFollow,inspect:inspectWallet,isDesktop});
 }
@@ -233,7 +240,7 @@ function highlights(items) {
   const early=suitable.filter(t=>t.eligible && t.change.m5<10 && t.change.m5>=-3)
     .sort((a,b)=>b.earlyScore-a.earlyScore)[0];
   const top=early || suitable.filter(t=>t.eligible).sort((a,b)=>b.earlyScore-a.earlyScore)[0];
-  const surges=suitable.filter(t=>t.id!==top?.id && t.acceleration>1 && t.volume.m5>=500)
+  const surges=suitable.filter(t=>t.id!==top?.id && t.acceleration>1 && t.volume.m5>=500 && t.trades>=10 && t.buys.m5>0 && t.sells.m5>0)
     .sort((a,b)=>b.acceleration-a.acceleration);
   const burst=surges[0];
   const momentum=suitable.filter(t=>t.id!==top?.id && t.id!==burst?.id && t.change.h1>0 && t.volume.h1>=1_000)
@@ -244,28 +251,27 @@ function highlights(items) {
     ['trend','Rising now',momentum,pct(momentum?.change.h1),'1h']
   ];
   const container = $('#leaders');
-  container.innerHTML = cards.map(([symbol,label,t,value,unit])=>{
+  container.innerHTML = cards.filter(card=>card[2]).map(([symbol,label,t,value,unit])=>{
     const head = `<span class="cardtitle">${icon(symbol,17)}${label}</span>`;
-    if (!t) return `<div class="leader blank">${head}<span>No matching signal</span></div>`;
-    return `<button class="leader" data-open="${esc(t.id)}">
+    return `<button class="leader leader-${symbol}" data-open="${esc(t.id)}">
       ${head}<span class="corner">${icon('outward',16)}</span>
       <span class="featured">${avatar(t)}<span><b dir="auto">${esc(t.symbol)}</b><small>${money(t.marketCap)} cap</small></span></span>
       <span class="metric ${String(value).length>=7?'long':''}">${value} <small>${unit}</small></span>
       <span class="spark" data-plot="${esc(t.id)}"></span>
     </button>`;
   }).join('');
-  for(const el of $$('#leaders [data-plot]')) plot(el,byId(el.dataset.plot));
+  for(const el of $$('#leaders [data-plot]')) plot(el,byId(el.dataset.plot),1);
 }
 
 const options = [
   ['all','grid','All tokens'], ['setup','pulse','Building up'], ['early','bolt','Under $100K'], ['volume','volume','Volume'], ['fresh','clock','New pairs']
 ];
-const chainOptions = ()=>[...new Set([...tokens.filter(t=>!phantomOnly||monitor.listed(t)).map(t=>t.chain),filters.chain])].filter(x=>x!=='all');
-function controls(count) {
-  const chains = chainOptions();
+const inGroup = (t,key) => key==='setup'?earlyStage(t):key==='early'?t.marketCap<=100_000:groups[key](t);
+function controls(counts,visible) {
+  const chains=[...new Set([...visible.map(t=>t.chain),filters.chain])].filter(x=>x!=='all');
   const changed = Object.keys(defaults).filter(key=>key!=='chain' && defaults[key]!==filters[key]).length+Number(!!filters.stage)+Number(!!filters.safer)+Number(!!filters.earlyMin);
   $('#controls').innerHTML = `<div class="tabs">${options.map(([key,symbol,label])=>
-    `<button class="tab" data-group="${key}" aria-pressed="${group===key}">${icon(symbol,16)}${label}${key==='all'?`<span class="counter">${count}</span>`:''}</button>`).join('')}</div>
+    `<button class="tab" data-group="${key}" aria-pressed="${group===key}">${icon(symbol,16)}${label}<span class="counter">${counts[key]}</span></button>`).join('')}</div>
     <div class="filters">
       <label class="btn chains">${filters.chain==='all'?'<span class="stack">'+['solana','ethereum','base'].map(network).join('')+'</span>All chains':network(filters.chain)+esc(chainName(filters.chain))}
         ${icon('drop',15)}
@@ -400,18 +406,25 @@ function renderPage(rapid) {
   if(page!=='wallets') $('#phantom-panel').replaceChildren();
   const now=Date.now();
   const {fresh,visible,conflicts}=scanScope(tokens,monitor.listed,phantomOnly,now);
+  const matching=page==='scanner'?visible.filter(t=>matches(t,filters)):[];
   $('#early-count').textContent=visible.filter(t=>t.setup?.stage==='Early'&&matchesSetupFilters(t,setupFilters)).length||'';
   const scope=$('#market-scope');
   scope.hidden=page!=='scanner' && page!=='setups';
+  const market=$('#benchmarks');
+  const quotes=page==='scanner'?currentBenchmarks(monitor.report,now):[];
+  market.hidden=!quotes.length;
+  market.innerHTML=quotes.length?`<span>Kraken · 5m close ${new Date(quotes[0].time).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</span>`+
+    quotes.map(q=>`<span><b>${esc(q.symbol)}</b> ${price(q.price)} ${percent(q.h24)} <small>24h</small></span>`).join(''):'';
   const catalog=monitor.report?.phantom;
   const unavailable=phantomOnly && (!catalog?.ids?.length || now-catalog.at>45*60_000);
   if(!scope.hidden){
     for(const b of $$('#market-scope [data-scope]'))b.setAttribute('aria-pressed',String((b.dataset.scope==='phantom')===phantomOnly));
     const coverage=$('#coverage');
-    coverage.classList.toggle('warn',!!conflicts||!!(lastScan&&unavailable));
-    coverage.textContent=(!lastScan&&loading)?'Checking markets…':unavailable?'Phantom directory unavailable':
-      visible.length+' fresh quotes'+(phantomOnly?' · '+(catalog.partial?'Partial list checked':'Directory checked')+' at '+new Date(catalog.at).toLocaleTimeString():' · All sources')+
-      (conflicts?' · '+conflicts+' price '+(conflicts===1?'conflict':'conflicts')+' hidden':'');
+    coverage.classList.toggle('warn',!!(lastScan&&unavailable));
+    coverage.innerHTML=(!lastScan&&loading)?'Checking markets…':unavailable?'Phantom directory unavailable':
+      (page==='scanner'?matching.length+' match filters · ':'')+visible.length+' fresh quotes'+
+      (phantomOnly?' · '+(catalog.partial?'Partial list':'Directory')+' '+new Date(catalog.at).toLocaleTimeString():'')+
+      (conflicts?' · <span class="warn">'+conflicts+' price '+(conflicts===1?'conflict':'conflicts')+' hidden</span>':'');
   }
   $('#saved-count').textContent = watches.length || '';
   const results=$('#results'), leaders=$('#leaders');
@@ -439,11 +452,11 @@ function renderPage(rapid) {
     return;
   }
   if(page==='scanner') {
-    const matching=visible.filter(t=>matches(t,filters));
-    currentResults=matching.filter(group==='setup'?t=>earlyStage(t):group==='early'?t=>t.marketCap<=100_000:groups[group]);
+    currentResults=matching.filter(t=>inGroup(t,group));
+    const counts=Object.fromEntries(options.map(([key])=>[key,matching.filter(t=>inGroup(t,key)).length]));
     if(currentResults.length) highlights(currentResults);
-    if(!rapid || !$('#network'))controls(matching.length);
-    else if($('.tab .counter')) $('.tab .counter').textContent=matching.length;
+    if(!rapid || !$('#network'))controls(counts,visible);
+    else for(const tab of $$('#controls [data-group]'))tab.querySelector('.counter').textContent=counts[tab.dataset.group];
   } else {
     currentResults=fresh.filter(t=>saved(t.id));
   }
@@ -455,7 +468,7 @@ function renderPage(rapid) {
   }
 }
 
-function show(kind, title, html, maintain=false) {
+function show(kind, title, html, maintain=false, token=null) {
   if(!dialog.open){
     // Native dialog return focus is lost when the refresh replaced its opener.
     const restore=rememberFocus($('main'));
@@ -469,7 +482,7 @@ function show(kind, title, html, maintain=false) {
   modal = kind;
   if (kind!=='details') detailID='';
   dialog.className=kind;
-  dialog.innerHTML = `<div class="modalhead"><h2 id="dialog-title">${title}</h2><button data-do="close" class="square" aria-label="Close">${icon('close',20)}</button></div>${html}`;
+  dialog.innerHTML = `<div class="modalhead"><h2 id="dialog-title">${title}</h2>${token?`<div class="detail-top">${identity(token,true)}${star(token)}</div>`:''}<button data-do="close" class="square" aria-label="Close">${icon('close',20)}</button></div>${html}`;
   if(!dialog.open) dialog.showModal();
   else if(!maintain && !refreshFeed)dialog.querySelector('[data-do=close]').focus({preventScroll:true});
   dialog.scrollTop = old;
@@ -483,25 +496,51 @@ function panelGrid(entries){
 function elapsed(ms){
   return ms==null?'':ms<60_000?' · '+Math.round(ms/1000)+'s':' · '+fmt(ms/60_000)+'m';
 }
+function currentBenchmarks(report,now) {
+  if(!Array.isArray(report?.benchmarks))return [];
+  return report.benchmarks.filter(q=>['BTC','ETH','SOL'].includes(q?.symbol) &&
+    Number.isFinite(q.price) && q.price>0 && Number.isSafeInteger(q.time) &&
+    q.time<=now && now-q.time<10*60_000);
+}
+function outlook(t) {
+  const report=monitor.report, now=Date.now();
+  if(!reliableQuote(t,now))return '<p>Waiting for consistent market prices.</p>';
+  const current=report && !report.failure && report.asOf<=now && now-report.asOf<10*60_000;
+  const group=current && report.checkpoints?.groups?.find(g=>g.chain===t.chain && g.stage===t.stage);
+  const network=report?.model?.summary?.networks?.find(r=>r.chain===t.chain);
+  const valid=current && network?.ready && report.model.ready && now-report.model.trainedAt<=36*3600_000;
+  const forecast=valid && Number.isFinite(t.forecast) ?
+    'Estimated chance of closing at 2× or higher after 24h and modeled costs of 1% per side · '+fmt(t.forecast*100,2)+'%.' :
+    '24h estimate unavailable. See Signal log → Performance for validation results.';
+  return (group && actionable(t) && matches(t)?
+    `<h3>Previous ${esc(chainName(t.chain))} signals · ${esc(labelStage(t.stage))}</h3>
+    ${checkpointView(group.results)}
+    <p class="fine">Same network and entry stage, before costs. Higher is the share above entry. Includes windows with at least 20 recorded exits and 85% coverage. These are past outcomes.</p>`:'')+
+    '<h3>24h outlook</h3><p>'+forecast+'</p>';
+}
 function details(id,maintain=false) {
+  const scroll=maintain?dialog.scrollTop:0;
+  const restore=maintain && rememberFocus(dialog);
   const t=byId(id);
   if(!isFreshQuote(t)){
     detailID=id;
-    show('details','Quote unavailable','<p>Waiting for a current price. This view will update when the next quote arrives.</p>',maintain);
+    show('details','Quote unavailable','<p>Waiting for a current price. This view will update when the next quote arrives.</p>',maintain,t);
+    if(restore)restore();
     return;
   }
-  const restore=maintain && rememberFocus(dialog);
   const inspected=maintain && document.activeElement?.matches('#dialog .plot') && document.activeElement.dataset.inspectedTime;
   const expanded=maintain && $('#dialog .setup-explain')?.open;
   const style=maintain && id===detailID && $('#dialog .large')?.dataset.style==='candles'?'candles':'line';
-  const fit=maintain && $('#dialog .large')?.dataset.fit==='yes' && $('#dialog .large')?.dataset.range===String(detailHours) && $('#dialog .large')?.dataset.metric===detailMetric;
+  const oldChart=$('#dialog .large')?.dataset;
+  const fit=maintain && oldChart?.range===String(detailHours) && oldChart.metric===detailMetric?oldChart.fit:'auto';
+  const expandedSources=maintain && $('#dialog .quote-more')?.open;
   if(id!==detailID){
     detailHours=1;detailMetric='price';detailScore=t.stage==='Breakout'?'momentum':'early';
   }
   detailID=id;
   const [,key,period]=intervals.find(([h])=>h===detailHours);
   const cap=detailMetric==='cap';
-  const w=t.wallet, j=t.jupiter;
+  const w=t.wallet, j=t.staleFlow?null:t.jupiter;
   const pairs=[
     ['Market cap',money(t.marketCap)],['Liquidity',money(t.liquidity)],['Pool age',esc(ageText(t.age))],
     ['Volume · '+period,money(t.volume[key])],['Buys · '+period,t.buys[key]==null?'—':fmt(t.buys[key],0)],
@@ -519,14 +558,13 @@ function details(id,maintain=false) {
   const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(cap?null:t.change[k])}</button>`).join('');
   const metric=cap?money(t.marketCap):price(t.price);
   show('details',esc(t.symbol),`
-    <div class="detail-top">${identity(t)}${star(t)}</div>
-    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · <button data-copy="${esc(t.address)}" title="${esc(t.address)}">${short(t.address)} ${icon('copy',14)}</button> ${stageTag(t)}</div>
+    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · <button data-copy="${esc(t.address)}" aria-label="Copy contract address" title="${esc(t.address)}">${short(t.address)} ${icon('copy',14)}</button> ${stageTag(t)}</div>
     <div class="priceline"><strong>${metric}</strong><div class="periods">
       <button data-metric="price" aria-pressed="${!cap}">Price</button><button data-metric="cap" aria-pressed="${cap}">Market cap</button>
     </div></div>
     ${quoteInfo(t,monitor.listed(t))}
     <div class="changes selectable" aria-label="Select period by ${cap?'market cap':'price'} change">${buttons}</div>
-    <div class="large" data-style="${style}" data-range="${detailHours}" data-metric="${detailMetric}" data-fit="${fit?'yes':'no'}" data-plot="${esc(id)}"></div>
+    <div class="large" data-style="${style}" data-range="${detailHours}" data-metric="${detailMetric}" data-fit="${fit}" data-plot="${esc(id)}"></div>
     ${panelGrid(pairs)}
     <p class="chart-note">${period} trading totals from ${esc(t.source)}. ${cap?'Changes need a recorded cap near the start of the period.':'Prices can differ across pools and wallets.'}</p>
     <div class="detail-actions">${phantomTokenLink(t)}
@@ -544,14 +582,13 @@ function details(id,maintain=false) {
     <p class="fine">${j?'Holder data from Jupiter.':'No Jupiter holder audit available.'} Contract safety and the ability to sell are unverified. Activity may be manipulated.</p>
     <h3>Participation and liquidity</h3>${panelGrid(flow)}
     <p class="fine">Changes compare recent observations or provider windows. ${w?'Wallet data from pumpdata.fun is sampled. “Winning” refers to a historical wallet classification.':'Detailed wallet activity is unavailable for this token.'}</p>
-    <h3>24h outlook</h3>
-    <p>${t.forecast==null?'No validated forecast for this token. Check Signal log → Performance to see the model’s progress.':'Estimated probability of ending at 2× or more after modeled costs: '+fmt(t.forecast*100,2)+'%. Historical performance can change.'}</p>
-    <div id="comparison"></div>`,maintain);
+    ${outlook(t)}
+    <div id="comparison"></div>`,maintain,t);
+  if(expandedSources)$('#dialog .quote-more').open=true;
   if(expanded && $('#dialog .setup-explain'))$('#dialog .setup-explain').open=true;
   const chart=dialog.querySelector('.large');
   if(inspected)chart.dataset.inspectedTime=inspected;
   plot(chart,t,detailHours,detailMetric);
-  if(restore)restore();
   const data=monitor.report?.contexts?.[t.address];
   if(t.chain==='solana' && data){
     const target=$('#comparison');
@@ -559,6 +596,8 @@ function details(id,maintain=false) {
         <div class="changes">${data.rates.map(r=>'<div>'+r.multiple+'× <span>'+fmt(r.rate*100,2)+'%</span></div>').join('')}</div>
         <p>Share reaching each peak market cap in 24h from the five-minute mark, before costs. These historical rates do not use the current price. Source · pumpdata.fun.</p>`;
   }
+  if(maintain)dialog.scrollTop=scroll;
+  if(restore)restore();
 }
 function searchDialog() {
   show('searchbox','Search tokens',`<label class="query">${icon('search')}<input id="query" type="search" placeholder="Token, symbol or address" autocomplete="off" aria-label="Search all scanned tokens"></label><div id="matches"></div>`);
@@ -650,7 +689,7 @@ function alertDialog() {
     <label class="check"><input type="checkbox" name="discord" ${alerts.discord?'checked':''}>Forward alerts to a channel</label>
     <input type="password" name="webhook" placeholder="https://discord.com/api/webhooks/…" aria-label="Discord webhook URL" autocomplete="off">
     <p id="discord-note">Checking saved webhook…</p><button type="button" id="remove-hook" hidden>Forget webhook</button>
-    <p>Enabling forwarding shares matching token details with that channel. Windows encrypts the webhook on this PC.</p></fieldset>`:'<p>Discord forwarding is available in the Windows app.</p>'}
+    <p>Enabling forwarding shares matching token details with that channel. The desktop app uses encrypted storage on this device.</p></fieldset>`:'<p>Discord forwarding is available in the desktop app.</p>'}
     <button class="btn primary full" type="submit">Save alerts</button>
     </form><h3>Recent alerts</h3>
     ${alerts.events.slice(0,15).map(e=>`<button class="match" data-open="${esc(e.id)}" ${byId(e.id)?'':'disabled'}><b>${esc(e.symbol)}</b><span>${esc(labelStage(e.stage))} · ${dateTime(e.time)}</span>${scoreBadge(e.score)}</button>`).join('')||'<p>No alerts recorded yet.</p>'}`);
@@ -674,7 +713,7 @@ function alertDialog() {
     if(discord&&note){
       const url=String(data.get('webhook')||'').trim();
       try{
-        if(url && !await discord.save(url)){note.textContent='Invalid webhook or Windows encryption unavailable.';return;}
+        if(url && !await discord.save(url)){note.textContent='Invalid webhook or secure storage unavailable.';return;}
         if(data.has('discord')&&!await discord.configured()){note.textContent='Enter a valid Discord webhook first.';return;}
       }catch{note.textContent='Webhook could not be saved.';return;}
     }
@@ -707,9 +746,9 @@ function method() {
 }
 function feedInfo() {
   const now=Date.now();
-  const {fresh}=scanScope(tokens,monitor.listed,phantomOnly,now);
+  const {fresh,visible}=scanScope(tokens,monitor.listed,phantomOnly,now);
   const conflicts=fresh.filter(t=>(!phantomOnly||monitor.listed(t,now)) && comparison(t,now)?.conflict);
-  show('feed','Market data',`<div class="split"><b>${fresh.length} fresh quotes</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
+  show('feed','Market data',`<div class="split"><b>${visible.length} fresh quotes · ${phantomOnly?'Phantom Explore':'All markets'}</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
     <p>${esc(failure || (loading?'Scanning for live markets…':'Live quotes refresh about once a minute. Providers may cache data.'))}</p>
     <h3>Phantom Explore</h3>
     <p>${monitor.report?.phantom?'Directory checked '+dateTime(monitor.report.phantom.at)+'. ':''}Phantom Explore matches the exact contract and network in sampled public listings. The list is incomplete. A listing does not guarantee verification, a wallet price or a swap. The scanner uses independent USD quotes.</p>
@@ -718,12 +757,14 @@ function feedInfo() {
       const ref=comparison(t,now);
       return `<button class="match" data-open="${esc(t.id)}">${identity(t,true)}<span class="match-quote">${price(t.price)}<small>${pct(ref.gap)} vs. ${esc(ref.source)}</small></span></button>`;
     }).join(''):''}
-    <p>The 10s scan checks up to 24 priority tokens, prioritizing the open token, price alerts, saved tokens and emerging setups. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
+    <p>The 10s scan checks up to 24 priority tokens, prioritizing the open token, highlights, price alerts, saved tokens and emerging setups. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
     <h3>Cloud collector</h3><p>${monitor.report?'Last scan '+dateTime(monitor.report.asOf)+' · '+fmt(monitor.report.observations,0)+' observations.':'Waiting for the collector.'} ${monitor.cloudError?'Latest request failed.':''}</p>
+    ${currentBenchmarks(monitor.report,now).length?'<h3>Kraken · 5m closes</h3>'+currentBenchmarks(monitor.report,now).map(q=>
+      `<p>${esc(q.symbol)} ${price(q.price)} · 1h ${percent(q.h1)} · 24h ${percent(q.h24)} · ${dateTime(q.time)}</p>`).join(''):''}
     <h3>Sources this scan</h3><p>${esc(meta.sources?.join(' · ')||'None yet')}</p>
     <p class="warn">${esc(meta.warnings?.join(' '))}</p>
     <p>DEX Screener provides pool quotes. Jupiter and GeckoTerminal also supply trending tokens and backup quotes. pumpdata.fun adds Solana launches. Quotes may vary between pools. We use reported market cap, without substituting fully diluted value.</p>
-    <p>Charts combine one- or five-minute GeckoTerminal closes, cloud observations and local quotes. Some charts use pumpdata.fun or Meteora with a current conversion rate. Blank sections mark gaps. Candles require completed market bars. Highlight charts use recorded observations only.</p>
+    <p>Charts use pool closes, cloud samples and local quotes. A dashed segment connects known prices across a gap. Hover to see the nearest recorded value and its time. ≈ USD uses historical Kraken SOL/USD closes when available, or the latest conversion rate. The source label identifies the method. Candles require completed market bars. Cards show one-hour trading activity when price history is sparse.</p>
     <p>Watchlists, alert settings and followed addresses stay on this device. Providers receive the addresses you look up or follow. The cloud collector independently tracks public markets. Phantom connects only when requested.</p>`);
 }
 const actions = {
@@ -733,7 +774,7 @@ const actions = {
   export:exportLog,close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
   more:()=>{limit+=30;render();},
   top:()=>window.scrollTo({top:0,behavior:'smooth'}),
-  clear:()=>{filters={...defaults};group='all';if(dialog.open)dialog.close();applyFilters();}
+  clear:()=>{filters={...defaults};group='all';sort='priority';desc=true;if(dialog.open)dialog.close();applyFilters();}
 };
 document.addEventListener('click',async ev=>{
   const target = ev.target.closest('button,[data-open],[data-event]');

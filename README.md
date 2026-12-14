@@ -1,8 +1,18 @@
-# Capflare 2.2
+# Capflare 2.3
 
-[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Windows x64 installer](https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe) · [Checksums](https://github.com/whimsyman/capflare/releases)
+[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Desktop builds and SHA-256 checksums](https://github.com/whimsyman/capflare/releases/tag/v2.3.0)
 
 Capflare watches small crypto markets for unusually broad buying, increasing volume and changes in liquidity. The website and desktop scanner work without a login. Connecting a wallet is optional.
+
+## Desktop downloads
+
+Choose **Desktop app** on the [scanner](https://capflare.justloofy.dev/). The browser recommends a download locally and leaves every version available. On macOS, a browser that reports the processor type gets the matching Apple silicon or Intel build. If those details are hidden, Universal includes both processors and macOS chooses at launch. A browser that identifies as “MacIntel” alone can be running on either processor.
+
+- **Mac** · Open the DMG and drag Capflare to Applications. The app is ad hoc signed without Apple notarization. macOS may block it.
+- **Linux** · Download the x86_64 or ARM64 AppImage, allow execution in the file properties and open it. Some distributions restrict sandboxed apps.
+- **Windows** · The x64 installer installs for the current user. It is unsigned and Windows may show an unknown-publisher warning.
+
+Check your file against `SHA256SUMS.txt` in the release. The web scanner is available if your system blocks an app.
 
 ## Compare a token with Phantom
 
@@ -29,7 +39,7 @@ The [screening rules](web/setups.js) score buy demand (25), volume pace (20), pa
 1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The default range is $10K–$3M with $3K or more in liquidity.
 2. Compare **Early** with **Momentum**. Early gives weight to growth in participation and liquidity, unusual volume and buy pressure while the price can still be flat. Momentum rewards strength already visible in the price. Both scores are rule-based rankings. Neither is a probability.
 3. Open a token to inspect the [score components](web/flow.js), risk deductions, trading activity, chain and address. Risk checks include thin or falling liquidity, concentrated holdings, authority settings, suspicious turnover, a lack of sells, sampled developer sales and closely timed wallet activity where data is available.
-4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Blank breaks mark gaps or changes of source. Price changes use comparable observations or a provider-reported price change. Archive points with unknown pools appear separately and do not establish changes. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. An unavailable interval stays empty.
+4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Dashed guides connect recorded prices across short gaps. Blank breaks separate longer gaps and unverified sources. A confirmed no-trade interval carries the last close and adds no trade, candle or measured sample. Price changes prefer the quoted market’s reported figure and fall back to comparable observations. Archive points with unknown pools appear separately and do not establish changes. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. Only real closes and recorded quotes can establish a change.
 5. Search by name or paste a full Solana or EVM token contract for a direct pool lookup. Star a token to keep tracking it. Use the bell for early signals, breakouts or both. A saved token can also trigger a danger warning. **Setups → Setup alerts** selects the Early rule and uses your chosen scanner or watchlist scope. The first scan sets a baseline and repeat alerts for the same token and stage are limited to one per hour.
 6. **Set a price alert** creates a one-time crossing alert above or below the current USD price. It checks consecutive observations from the same pool and source. After a restart or a gap over two minutes, it starts a new baseline. Manage these alerts from the bell. System notifications require opt-in.
 
@@ -46,28 +56,31 @@ A promoted token, high score or group of wallets is no assurance of real demand.
 
 ## Phantom and wallet activity
 
-Open [Wallets → Connect Phantom](https://capflare.justloofy.dev/#phantom) in a supported browser to share a public Solana address. On mobile, open the scanner in Phantom’s browser. Windows uses a browser handoff for connection. To follow an address in the desktop app, paste its public address into Wallets. Follow lists are local to each app or browser. Disconnecting keeps addresses you chose to follow until you unfollow them.
+Open [Wallets → Connect Phantom](https://capflare.justloofy.dev/#phantom) in a supported browser to share a public Solana address. On mobile, open the scanner in Phantom’s browser. The desktop app uses a browser handoff for connection. To follow an address in the desktop app, paste its public address into Wallets. Follow lists are local to each app or browser. Disconnecting keeps addresses you chose to follow until you unfollow them.
 
 Capflare never requests recovery phrases, private keys, signatures or trade execution. **Open in Phantom** opens the token on supported networks. Check both the network and contract address independently.
 
-Wallet radar samples pump.fun activity including large buys, sells and creator sales. Historical SOL received minus SOL spent omits unsold inventory and can differ from actual profits. Classification and early entry coverage depend on the provider. Counts are sampled and can be incomplete.
+Wallet radar samples pump.fun activity including large buys, sells and creator sales. Historical SOL received minus SOL spent omits unsold inventory and can differ from actual profits. Classification and early entry coverage depend on the provider. The trade list shows the current sample, separately from lifetime totals and the selected wallet’s recorded history. Converted dollar amounts are estimates.
 
 ## What runs when
 
-- Full market discovery runs roughly once per minute in a visible browser tab or while the desktop app is running, including minimized. Capflare requests up to 24 priority quotes every ten seconds. Providers can cache or throttle requests. The feed badge shows the last scan and coverage limits.
+- Full market discovery runs roughly once per minute in a visible browser tab or while the desktop app is running, including minimized. Capflare requests up to 24 priority quotes every ten seconds, including the open market, highlight cards, watched levels, saved tokens and developing setups. Providers can cache or throttle requests. The feed badge shows the last scan and coverage limits.
 - The independent cloud collector runs every three minutes. It keeps recording public signals, chart observations and training data while your PC is off. No personal alert settings or followed wallet list are uploaded to the collector.
-- Personal alerts require a visible browser tab or the running desktop app. The Windows app can forward new alerts to a Discord channel when you provide a webhook and enable forwarding. The URL is encrypted with the OS credential store. Delivery depends on channel permissions, connectivity and Discord rate limits.
-- The per-user Windows installer is unsigned. Windows may show an unknown-publisher warning. Compare its SHA-256 with the checksum in the release.
+- Personal alerts require a visible browser tab or the running desktop app. The desktop app can forward new alerts to a Discord channel when you provide a webhook and enable forwarding. The URL is encrypted with the OS credential store. Delivery depends on channel permissions, connectivity and Discord rate limits.
 
 ## Validate the signals
 
 **Signal log → Performance** shows the cloud study and current validation status. **Cloud log** contains recent shared observations. **Device log** contains locally observed signals including temporary gains and losses. An eligible stage starts a 24-hour watch. Price changes at 15m, 1h, 6h and 24h use the first observation within five minutes of each mark. Repeated observations cannot complete a checkpoint. Missing checkpoints remain missing. Older entries keep the values originally recorded. Peak and low values reflect available scans. The ledger tracks 2×, 5×, 10× and 100× moves plus the first observed crossing of $1M market cap. Results exclude costs and execution risk.
 
-A separate forward model records qualifying tokens including quiet ones and evaluates a 2× price at the 24h endpoint under assumed costs of 1% per side. It withholds forecasts until at least 30 mature cohort days, sufficient examples, adequate coverage and independent time-split performance checks. There is no guarantee it will pass. The historical launch chart is a separate pump.fun comparison measured from minute five using intraday peak market caps. It cannot establish live scanner performance. See [study design, missing data and limitations](research/README.md).
+The Performance view also reports how many entries closed higher at each checkpoint, median changes, the middle half of outcomes and missing data. Each window must finish its five-minute grace period first. Token details show past cloud observations for the same network and first signal stage when at least 20 exits and 85% coverage are available. These results describe past signals before costs.
+
+A separate forward model records qualifying tokens including quiet ones and evaluates a 2× price at the 24h endpoint under assumed costs of 1% per side. It withholds forecasts until at least 30 mature cohort days, sufficient examples, adequate coverage and independent time-split performance checks. Each network must independently meet the coverage, ranking, calibration and baseline comparison checks with at least 200 training, 75 calibration and 100 holdout entries. There is no guarantee it will pass. The historical launch chart is a separate pump.fun comparison measured from minute five using intraday peak market caps. It cannot establish live scanner performance. See [study design, missing data and limitations](research/README.md).
 
 ## Providers and storage
 
-[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles converted at the current SOL/USD rate. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools converted using the current quote currency rate. These conversions are labeled ≈ USD. Highlight cards use recorded points and wait for history when coverage is sparse.
+[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles priced in SOL. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools. [Kraken](https://docs.kraken.com/api-reference/market-data/get-ohlc-data) supplies completed BTC, ETH and SOL benchmarks and historical SOL/USD rates matched to the close of each fallback bar. If rates are incomplete, the entire series uses one provider conversion rate. Converted bars carry an ≈ USD label and stay out of forecasts and return baselines. The benchmarks expire after ten minutes.
+
+The collector records reliable Phantom directory quotes and other markets above $1,000 cap every three minutes with their source and pool when known. Older observations lack this information and expire as the archive rolls forward. Highlight cards reuse the archive and recent chart data, showing one-hour activity or price when history is sparse. Only open charts request additional candles from the browser.
 
 The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Alert settings, watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
 
@@ -81,16 +94,17 @@ node serve.mjs
 node --test tests/*.test.mjs desktop/*.test.cjs
 ```
 
-To build for Windows x64, run the following in Windows.
+Run the appropriate packaging command from the desktop directory. The macOS build requires a Mac.
 
 ```sh
 cd desktop
 npm ci
-npm run smoke
-npm run dist
+npm run dist:mac     # Intel, Apple silicon and Universal DMGs
+npm run dist:linux   # x86_64 and ARM64 AppImages
+npm run dist         # Windows x64 NSIS installer
 ```
 
-The smoke test uses live markets and a simulated Discord transport. The output is `desktop/dist/Capflare-Windows-x64.exe`. GitHub Actions tests pushes to main and publishes only `web/` to Pages. The custom domain is managed in Pages settings. Releasing a desktop build and deploying the collector are separate operations.
+Packages are written to `desktop/dist/`. The optional `npm run smoke` check uses live markets, OS-backed secure storage and a simulated Discord transport. GitHub Actions tests pushes to main and publishes only `web/` to Pages. The custom domain is managed in Pages settings. Releasing a desktop build and deploying the collector are separate operations.
 
 The [collector](supabase/functions/capflare-scan/index.ts) uses a private schema, row-level security, Postgres Cron, pg_net and short-lived single-use invocation tickets. For an independent installation set the project URL in the SQL, web/cloud.js and the web CSP to your own deployment. Apply the migrations in order, deploy the function with its catalog module and shared web modules and platform JWT checks off because POST authenticates via a DB ticket, then test `select capflare.run_scan()` before applying [the schedule](supabase/schedule.sql). The public GET is read-only. To stop background runs, unschedule only the job named `capflare-scan-v2`.
 

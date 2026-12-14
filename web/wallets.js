@@ -7,6 +7,11 @@ const DAY = 24 * HOUR;
 const classes = new Set(['winner', 'net_loser', 'bot', 'supply_seller', 'new', 'none']);
 const valid = value => typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
 const numeric = n => Number.isFinite(n) ? n : null;
+function timestamp(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) value = Number(value);
+  if (typeof value === 'number') return numeric(value < 1e12 ? value * 1000 : value);
+  return typeof value === 'string' ? numeric(Date.parse(value)) : null;
+}
 const pct = n => numeric(n) !== null && n >= 0 ? Math.round(n * 10000) / 100 : null;
 const clean = s => typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim() : '';
 const unique = list => [...new Set(list)];
@@ -30,6 +35,7 @@ async function read(path, signal) {
 
 function record(address, row, now) {
   const recent = row?.recent;
+  const sourceTime = timestamp(row?.freshness?.data_as_of);
   return {
     address, classification: classes.has(row?.class) ? row.class : 'unknown',
     netSol: numeric(row?.pnl_sol), spentSol: numeric(row?.put_in),
@@ -38,22 +44,26 @@ function record(address, row, now) {
     daysActive: numeric(recent?.days_active), medianHoldSec: numeric(recent?.median_hold_s),
     tradesPerDay: numeric(recent?.trades_per_day), fastPct: pct(recent?.fast_share),
     flipPct: pct(recent?.flip_share), snipePct: pct(recent?.snipe_share),
-    recordAt: numeric(Date.parse(row?.freshness?.data_as_of)) ?? now
+    recordAt: sourceTime ?? now, recordReported: sourceTime !== null
   };
 }
 
 // The large-trades endpoint supplies cap in SOL. The smaller-wallet tape does
 // not. Never backfill an unknown historical cap from today's token quote.
-function trade(row, solUsd) {
-  const time = numeric(row?.ts) !== null ? row.ts * 1000 : Date.parse(row?.at);
-  if (!valid(row?.wallet) || !valid(row.mint) || !Number.isFinite(time) ||
+function trade(row, solUsd, solUsdAt) {
+  const time = timestamp(row?.ts) ?? timestamp(row?.at);
+  if (!valid(row?.wallet) || !valid(row.mint) || !(time > 0) || time > Date.now() ||
       !['buy', 'sell'].includes(row.side)) return null;
-  const entryCap = row.mcap_sol > 0 && solUsd > 0 ? numeric(row.mcap_sol * solUsd) : null;
-  const sol = numeric(row.sol);
+  const rate = numeric(solUsd) > 0 ? solUsd : null;
+  const entryCap = numeric(row.mcap_sol) > 0 && rate ? numeric(row.mcap_sol * rate) : null;
+  const sol = numeric(row.sol) > 0 ? row.sol : null;
+  const supplied = numeric(row.usd) > 0 ? row.usd : null;
+  const usd = supplied ?? (sol && rate ? numeric(sol * rate) : null);
   return {
     address: row.wallet, mint: row.mint, symbol: clean(row.symbol).slice(0, 32),
     time, slot: numeric(row.slot), side: row.side, sol, venue: clean(row.venue).slice(0, 32),
-    usd: numeric(row.usd) ?? (sol !== null && solUsd > 0 ? Math.round(sol * solUsd) : null),
+    usd, usdEstimated: usd !== null && supplied === null,
+    solUsd: rate, solUsdAt: rate ? solUsdAt : null,
     entryCap, early: row.side === 'buy' && entryCap !== null && entryCap <= 100_000
   };
 }
@@ -70,7 +80,8 @@ export async function fetchWallet(address, { signal } = {}) {
   const rows = data.last_trades?.trades;
   const trades = Array.isArray(rows) ? rows.map(row => trade({ ...row, wallet: address }))
     .filter(Boolean).sort(newest).map(t => ({ ...t, classification: profile.classification, netSol: profile.netSol })) : [];
-  return { ...profile, trades };
+  const historyTime = timestamp(data.last_trades?.as_of);
+  return { ...profile, trades, historyAt: historyTime ?? Date.now(), historyReported: historyTime !== null };
 }
 
 function creatorStats(events) {
@@ -123,12 +134,13 @@ function summarize(trades, creator) {
   };
 }
 
-function report({ tape, monitored, launches, sales, profiles, tokens, addresses, warnings, asOf, now }) {
+function report({ tape, monitored, launches, sales, profiles, tokens, addresses, warnings, asOf,
+  reportedTime, salesAsOf, trackedAsOf, solUsd, now }) {
   const symbols = new Map(tokens.filter(t => t.chain === 'solana').map(t => [t.address, t.symbol]));
   const creators = creatorStats([...launches, ...sales]);
-  const isRecent = t => t.time > now - HOUR && t.time <= now + MIN;
+  const isRecent = t => t.time > now - HOUR && t.time <= now;
   const large = tape.filter(isRecent);
-  const identity = t => [t.address, t.mint, t.slot, t.side, t.sol].join(':');
+  const identity = t => [t.address, t.mint, t.slot ?? t.time, t.side, t.sol].join(':');
   const known = new Set(large.map(identity));
   const rows = [...large, ...monitored.filter(t => isRecent(t) && !known.has(identity(t)))].sort(newest);
   const wallets = new Map();
@@ -167,14 +179,15 @@ function report({ tape, monitored, launches, sales, profiles, tokens, addresses,
     Number(a.netSol === null) - Number(b.netSol === null) || b.netSol - a.netSol || b.activeAt - a.activeAt);
   // This independent feed can overlap the large-trade tape. Do not add its
   // amounts a second time to wallet totals or treat an exit as a full sale.
-  const exits = sales.map(row => trade({ ...row, wallet: row.deployer, side: 'sell' }, null))
-    .filter(t => t && isRecent(t)).sort(newest).map(t => ({
+  const exits = sales.map(row => trade({ ...row, wallet: row.deployer, side: 'sell' }, solUsd, asOf))
+    .filter(t => t && isRecent(t) && t.time > now - 20 * MIN).sort(newest).map(t => ({
       ...t, creator: true, followed: addresses.includes(t.address),
       symbol: t.symbol || clean(symbols.get(t.mint)).slice(0, 32) || t.mint.slice(0, 7),
       classification: profiles.get(t.address)?.classification || 'unknown',
       netSol: profiles.get(t.address)?.netSol ?? null
     }));
-  return { asOf, source: 'pumpdata.fun', warnings: unique(warnings), wallets: ranked, trades, sales: exits, byMint };
+  return { asOf, reportedTime, salesAsOf, trackedAsOf, source: 'pumpdata.fun',
+    warnings: unique(warnings), wallets: ranked, trades, sales: exits, byMint };
 }
 
 /**
@@ -193,6 +206,7 @@ export function createWalletTracker(initialCache = {}) {
   let tape = state.tape || [], monitored = state.monitored || [];
   let launches = state.launches || [], sales = state.sales || [];
   let asOf = state.asOf || null, solUsd = state.solUsd || null;
+  let reportedTime = state.reportedTime === true;
   let lastAddresses = state.lastAddresses || '';
   const browser = typeof window !== 'undefined' && typeof document !== 'undefined';
 
@@ -234,9 +248,12 @@ export function createWalletTracker(initialCache = {}) {
         const data = await read('/trades/large.json?min_usd=1000&limit=1000', signal);
         if (!Array.isArray(data.trades)) throw new Error('No large trade data');
         if (data.more || data.trades.length > 350) warnings.push('Large trades are sampled.');
+        const sourceTime = timestamp(data.as_of);
+        if (sourceTime > Date.now() + MIN || (reportedTime && sourceTime && sourceTime < asOf)) throw new Error('Invalid sample time');
+        reportedTime = sourceTime !== null;
+        asOf = sourceTime ?? now;
         solUsd = numeric(data.sol_usd);
-        asOf = numeric(Date.parse(data.as_of)) ?? now;
-        tape = data.trades.map(row => trade(row, solUsd)).filter(Boolean).sort(newest).slice(0, 350);
+        tape = data.trades.map(row => trade(row, solUsd, asOf)).filter(Boolean).sort(newest).slice(0, 350);
       }, 'Large trade feed delayed.'),
       refresh('launch', 5 * MIN, async () => {
         launches = await events('create', 'min_mcap=3000', 59 * MIN);
@@ -245,6 +262,7 @@ export function createWalletTracker(initialCache = {}) {
         sales = await events('dev_sell', 'min_usd=100', 20 * MIN);
       }, 'Creator sales delayed.')
     ]);
+    const rate = asOf && Date.now() - asOf <= 5 * MIN ? solUsd : null;
     if (due('launch', HOUR)) launches = [];
     if (due('sale', 20 * MIN)) sales = [];
     for (const [address, p] of profiles) if (now - p.recordAt >= DAY) profiles.delete(address);
@@ -290,17 +308,19 @@ export function createWalletTracker(initialCache = {}) {
         '&limit=500' + (addresses.length ? '' : '&min_sol=0.5'), signal);
       if (!Array.isArray(data.trades)) throw new Error('No monitoring data');
       if (data.more || data.trades.length > 250) warnings.push('Tracked trades are sampled.');
-      const recent = data.trades.filter(row => tracked.includes(row?.wallet)).map(row => trade(row, solUsd)).filter(Boolean);
-      monitored = [...recent, ...monitored.filter(t => t.time <= since * 1000 && t.time > now - HOUR)]
+      const recent = data.trades.filter(row => tracked.includes(row?.wallet)).map(row => trade(row, rate, asOf)).filter(Boolean);
+      monitored = [...recent, ...monitored.filter(t => t.time < since * 1000 && t.time > now - HOUR)]
         .sort(newest).slice(0, 250);
     }, 'Smaller tracked trades are delayed.');
     signal?.throwIfAborted();
-    return report({ tape, monitored, launches, sales, profiles, addresses, tokens, warnings, asOf, now });
+    return report({ tape, monitored, launches, sales, profiles, addresses, tokens, warnings,
+      asOf, reportedTime, salesAsOf: times.sale ?? null, trackedAsOf: tracked.length ? times.tracked ?? null : null,
+      solUsd: rate, now: Date.now() });
   }
 
   function serialize() {
     return { version: 1, times: { ...times }, waits: { ...waits }, tape, monitored, launches, sales,
-      asOf, solUsd, profiles: [...profiles.values()], lastAddresses };
+      asOf, reportedTime, solUsd, profiles: [...profiles.values()], lastAddresses };
   }
   return { scan, serialize };
 }

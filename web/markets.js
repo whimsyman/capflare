@@ -33,9 +33,12 @@ export function quoteInfo(t,listed,now=Date.now()){
   const at=t.priceAt??t.observedAt;
   const time=ms=>new Date(ms).toLocaleTimeString();
   const link=listed?'Listed on Phantom Explore':'Outside this Phantom Explore sample';
-  const reference=check?`<span class="${check.conflict?'warn':''}">${esc(check.source)} ${price(check.price)} · ${time(check.at)} · Main quote ${pct(check.gap)} vs. ${esc(check.source)}</span>`:'';
-  return `<div class="quote-info"><div><strong>${esc(t.source)}</strong><span>${t.source==='Jupiter'?'Updated':'Sampled'} ${time(at)} · USD</span></div>
-    ${reference}${check?.conflict?'<b class="warn">Prices differ by 10% or more. Excluded from rankings and alerts.</b>':''}
-    <span class="quote-identity">${link} · ${esc(chainName(t.chain))}</span>
-    <code dir="ltr">${esc(t.address)}</code></div>`;
+  const reference=check?`<span class="${check.conflict?'warn':''}">${esc(check.source)} ${price(check.price)} at ${time(check.at)} · Main quote ${pct(check.gap)} vs. ${esc(check.source)}</span>`:'';
+  return `<div class="quote-info"><div><strong>${esc(t.source)}</strong><span>USD · ${t.source==='Jupiter'?'Updated':'Sampled'} ${time(at)}</span>
+    <span class="quote-identity">${link}</span></div>
+    ${check?.conflict?'<b class="warn">Prices differ by 10% or more. Excluded from rankings and alerts.</b>':''}
+    <details class="quote-more"${check?.conflict?' open':''}><summary>Contract &amp; sources${check?' · '+pct(check.gap)+' vs. '+esc(check.source):''}</summary>
+      ${reference}<span>${esc(chainName(t.chain))} contract</span><code dir="ltr">${esc(t.address)}</code>
+      ${t.pairAddress?'<span>Trading pool</span><code dir="ltr">'+esc(t.pairAddress)+'</code>':''}
+    </details></div>`;
 }

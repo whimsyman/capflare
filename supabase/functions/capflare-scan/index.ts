@@ -5,10 +5,11 @@ import {refreshListings} from './catalog.js';
 import {currentListings, listingTokens} from '../../../web/listings.js';
 import {reliableQuote} from '../../../web/freshness.js';
 import {fetchMarkets} from '../../../web/feed.js';
+import {fetchBenchmarks} from '../../../web/benchmarks.js';
 import {fetchHistory} from '../../../web/history.js';
 import {measure, matches} from '../../../web/signals.js';
 import {createWalletTracker} from '../../../web/wallets.js';
-import {sample, activeEntries, followSignals, stats, priority} from '../../../web/outcomes.js';
+import {sample, activeEntries, followSignals, stats, priority, signalHistory} from '../../../web/outcomes.js';
 import {collectSetups} from '../../../web/radar.js';
 import {dueQuotes, updateCohort, splitCohort, trainModel, predict, fetchLaunch} from '../../../web/model.js';
 
@@ -41,6 +42,8 @@ async function run(ticket:string) {
     const follow=activeEntries(history,start);
     const setupFollow=activeEntries(previous.radar?.log||[],start);
     const developing=(previous.radar?.keep||[]).filter(e=>e.until>start);
+    // Optional public benchmarks run alongside discovery, outside scoring.
+    const benchmarks=fetchBenchmarks().catch(()=>[]);
     const directory=refreshListings(previous.phantom,start);
     const discovery=await fetchMarkets({
       extra:directory.then(snapshot=>listingTokens(currentListings(snapshot))),
@@ -87,6 +90,7 @@ async function run(ticket:string) {
     }
     const accumulated=(previous.accumulated||0)+archive.length;
     const summary={
+      benchmarks:await benchmarks,checkpoints:signalHistory(log,now),
       version:2, phantom, started:previous.started||now, asOf:now, scheduleMinutes:3,
       setups:radar.report,scannedTokens:tokens.length, matching:matching.length,counts,
       sources:discovery.sources,warnings:[...discovery.warnings,...(report?.warnings||(!report?['Wallet feed unavailable']:[]))].slice(0,6),
@@ -97,8 +101,12 @@ async function run(ticket:string) {
       walletFlow:Object.fromEntries(matching.filter(t=>t.wallet).slice(0,80).map(t=>[t.address,t.wallet])),
       stageStats:['Watch','Accelerating','Breakout'].map(stage=>({stage,...stats(log.filter(e=>e.stage===stage),now)}))
     };
-    const marks=tokens.filter(t=>t.price>0 && t.marketCap>=1000).slice(0,450)
-      .map(t=>({asset:t.id,stamp:t.priceAt??t.observedAt,price:t.price,cap:t.marketCap}));
+    // Rank changes used to punch holes in the charts of quieter markets.
+    // Save every reliable market in the directory, plus the wider scanner.
+    const listed=currentListings(phantom,now);
+    const marks=tokens.filter(t=>listed.has(t.id) || t.marketCap>=1000)
+      .map(t=>({asset:t.id,stamp:t.priceAt??t.observedAt,price:t.price,cap:t.marketCap,
+        pool:t.pairAddress,source:t.source}));
     // Use three spare GeckoTerminal requests per cycle for older chart points
     // preceding the first scanner quote. Never backfill outcomes or cap values.
     const checked=Object.fromEntries(Object.entries(previous.checked||{}).filter(([,until])=>Number(until)>now));
@@ -108,20 +116,20 @@ async function run(ticket:string) {
     const older=(await Promise.all(picks.map(async t=>{
       const points=await fetchHistory(t,{hours:24,geckoOnly:true}).catch(()=>[]);
       checked[t.id]=now+(points.length?86_400_000:3_600_000);
-      return points.map(p=>({asset:t.id,stamp:p.time,price:p.price}));
+      return points.map(p=>({asset:t.id,stamp:p.time,price:p.price,pool:t.pairAddress,source:'GeckoTerminal'}));
     }))).flat();
     const state={phantom,radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
       log:log.map(({image,...e})=>e),samples:tokens.map(sample),wallets:tracker.serialize()};
     phase='persist';
     await sql.begin(async tx=>{
-      if(older.length) await tx`insert into capflare.prices(asset,stamp,price)
-        select b.asset,b.stamp,b.price from jsonb_to_recordset(${tx.json(older)}::jsonb)
-        as b(asset text,stamp bigint,price double precision)
+      if(older.length) await tx`insert into capflare.prices(asset,stamp,price,pool,source)
+        select b.asset,b.stamp,b.price,b.pool,b.source from jsonb_to_recordset(${tx.json(older)}::jsonb)
+        as b(asset text,stamp bigint,price double precision,pool text,source text)
         where b.stamp<coalesce((select min(p.stamp) from capflare.prices p where p.asset=b.asset),${now})-60000
         on conflict do nothing`;
-      await tx`insert into capflare.prices(asset,stamp,price,cap)
-        select asset,stamp,price,cap from jsonb_to_recordset(${tx.json(marks)}::jsonb)
-        as marks(asset text,stamp bigint,price double precision,cap double precision) on conflict do nothing`;
+      await tx`insert into capflare.prices(asset,stamp,price,cap,pool,source)
+        select asset,stamp,price,cap,pool,source from jsonb_to_recordset(${tx.json(marks)}::jsonb)
+        as marks(asset text,stamp bigint,price double precision,cap double precision,pool text,source text) on conflict do nothing`;
       await tx`delete from capflare.prices where stamp < ${now-90_000_000}`;
       if(archive.length) await tx`insert into capflare.history(samples) values(${tx.json(archive)})`;
       if(retrain) await tx`delete from capflare.history where recorded < now()-interval '60 days'`;
@@ -143,9 +151,10 @@ Deno.serve(async req=>{
       const asset=new URL(req.url).searchParams.get('asset');
       if (asset===null) return await queryReport();
       if(!/^[a-z0-9-]{1,32}:[\w-]{12,128}$/.test(asset)) return json({error:'Invalid asset'},400);
-      const points=await sql`select stamp,price,cap from capflare.prices where asset=${asset}
+      const points=await sql`select stamp,price,cap,pool,source from capflare.prices where asset=${asset}
         and stamp>=${Date.now()-86_400_000} order by stamp desc limit 800`;
-      return json({asset,points:points.map(p=>[Number(p.stamp),p.price,p.cap]).reverse()},200,{'Cache-Control':'public,max-age=90'});
+      // The first three fields retain compatibility with installed clients.
+      return json({asset,points:points.map(p=>[Number(p.stamp),p.price,p.cap,p.pool,p.source]).reverse()},200,{'Cache-Control':'public,max-age=45'});
     }
     if(req.method!=='POST') return json({error:'Method not allowed'},405);
     const ticket=req.headers.get('X-Capflare-Ticket')||'';

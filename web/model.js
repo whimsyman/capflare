@@ -1,7 +1,7 @@
 // Portable, deterministic forward study. This model never trains on the
 // separate launch study: different population, feature clocks and outcome.
 import { cells, launchStudy } from './launch-study.js'
-import { isFreshQuote } from './freshness.js'
+import { reliableQuote } from './freshness.js'
 import { freshQuotesById, quoteTime } from './signals.js'
 export { launchStudy }
 
@@ -176,12 +176,55 @@ function validate(rows,w,[a,b],baseline) {
     testDays:daily.size, testPositives:positives}
 }
 
+function checkSkill(metrics, slope, reasons) {
+  if(slope<=0 || metrics.auc<0.6 || metrics.lift<1.25) reasons.push('Insufficient holdout ranking skill.')
+  if(metrics.brier>=metrics.baselineBrier || metrics.testDays<7 ||
+      metrics.improvedDays<0.6*metrics.testDays) reasons.push('No consistent edge over the constant baseline.')
+  if(metrics.ece>Math.min(0.05,metrics.baselineRate*0.35)) reasons.push('Calibration error too high.')
+}
+
+// Evaluate the frozen pooled fit on each network. A large, well-ranked
+// network can otherwise conceal poor ranking or calibration on another.
+// The comparison rate is known from that network's calibration period.
+function networkChecks(matured,labeled,train,calibration,test,testStart,w,scale,now) {
+  const groups=new Map()
+  for(const r of matured) {
+    const chain=chainOf(r)
+    if(!groups.has(chain)) groups.set(chain,{chain,total:0,labeled:0,due:0,train:[],calibration:[],test:[]})
+    const group=groups.get(chain)
+    group.total++
+    if(dayOf(r)>=testStart) group.due++
+  }
+  for(const r of labeled) groups.get(chainOf(r)).labeled++
+  for(const [name,rows] of [['train',train],['calibration',calibration],['test',test]]) {
+    for(const r of rows) groups.get(chainOf(r))[name].push(r)
+  }
+  return [...groups.values()].map(g=>{
+    const reasons=[]
+    const result={chain:g.chain,train:g.train.length,calibration:g.calibration.length,test:g.test.length,
+      coverage:g.labeled/g.total,testCoverage:g.due ? g.test.length/g.due : 0,reasons}
+    if(result.coverage<0.85 || result.testCoverage<0.85) reasons.push('Network endpoint coverage below 85%.')
+    if(!g.test.some(r=>now-r.end<=2*DAY)) reasons.push('Recent network endpoints are missing.')
+    for(const [name,set,min,events] of [['training',g.train,200,10],['calibration',g.calibration,75,5],['test',g.test,100,5]]) {
+      const positive=wins(set)
+      if(set.length<min || Math.min(positive,set.length-positive)<events) {
+        reasons.push('Need '+min+' network '+name+' quotes including '+events+' examples of each outcome.')
+      }
+    }
+    if(!reasons.length) {
+      Object.assign(result,validate(g.test,w,scale,wins(g.calibration)/g.calibration.length))
+      checkSkill(result,scale[1],reasons)
+    }
+    return {...result,ready:!reasons.length}
+  })
+}
+
 // UTC launch-day cohorts, oldest first. Two entire entry days are excluded
 // around each split so even the latest 24h+15m label precedes the next input.
 export function trainModel(rows, now=Date.now()) {
   const unique=new Map()
   for(const r of rows) {
-    if (r.v!==VERSION || !finite(r.start) || r.start>now || now-r.start>RETENTION ||
+    if (r.v!==VERSION || typeof r.id!=='string' || !r.id.includes(':') || !finite(r.start) || r.start>now || now-r.start>RETENTION ||
         !Array.isArray(r.x) || r.x.length!==WIDTH || !r.x.every(v=>finite(v)&&Math.abs(v)<=100)) continue
     unique.set(r.id+'@'+r.start,r)
   }
@@ -195,7 +238,7 @@ export function trainModel(rows, now=Date.now()) {
     missing:matured.length-labeled.length,labeled:labeled.length,
     positives:wins(labeled),days:days.length,coverage:matured.length ? labeled.length/matured.length : 0,
     train:0, calibration:0, test:0, brier:null, baselineBrier:null, precision:null,
-    baselineRate:null,lift:null,auc:null,ece:null,reasons
+    baselineRate:null,lift:null,auc:null,ece:null,networks:[],reasons
   }
   const model={version:VERSION,ready:false,trainedAt:now,summary}
   if (days.length<30) reasons.push('Need 30 UTC days of matured cohorts.')
@@ -220,22 +263,25 @@ export function trainModel(rows, now=Date.now()) {
   if(reasons.length) return model
   const w=fit(train), scale=calibrate(calibration,w)
   Object.assign(summary,validate(test,w,scale,wins(calibration)/calibration.length))
-  if(scale[1]<=0 || summary.auc<0.6 || summary.lift<1.25) reasons.push('Insufficient holdout ranking skill.')
-  if(summary.brier>=summary.baselineBrier || summary.testDays<7 ||
-      summary.improvedDays<0.6*summary.testDays) reasons.push('No consistent edge over the constant baseline.')
-  if(summary.ece>Math.min(0.05,summary.baselineRate*0.35)) reasons.push('Calibration error too high.')
-  const chains=[...new Set(test.map(chainOf))].filter(chain=>
-    train.filter(r=>chainOf(r)===chain).length>=200 && test.filter(r=>chainOf(r)===chain).length>=100)
-  if(!chains.length) reasons.push('Insufficient network coverage.')
+  checkSkill(summary,scale[1],reasons)
+  if(reasons.length) return model
+  summary.networks=networkChecks(matured,labeled,train,calibration,test,testStart,w,scale,now)
+  const chains=summary.networks.filter(r=>r.ready).map(r=>r.chain)
+  if(!chains.length) reasons.push('No network passed its own validation checks.')
   if(!reasons.length) Object.assign(model,{ready:true,w,scale,chains})
   return model
 }
 
 export function predict(model,t,now=Date.now()) {
-  if(!model?.ready || model.version!==VERSION || !candidate(t) || !model.chains?.includes(t.chain) ||
+  // Version 1 describes the unchanged feature schema. Older reports only
+  // counted network rows and lack the per-network validation below.
+  if(model?.ready!==true || model.version!==VERSION || !t || !candidate(t) ||
+      !Array.isArray(model.chains) || !model.chains.includes(t.chain) ||
+      !Array.isArray(model.summary?.networks) || !model.summary.networks.some(r=>r?.chain===t.chain && r.ready===true) ||
       !finite(model.trainedAt) || now-model.trainedAt>36*3_600_000 || model.trainedAt>now+60_000 ||
-      !isFreshQuote(t,now,300_000) ||
-      model.w?.length!==WIDTH+1 || model.scale?.length!==2) return null
+      !reliableQuote(t,now) ||
+      !Array.isArray(model.w) || model.w.length!==WIDTH+1 || !model.w.every(finite) ||
+      !Array.isArray(model.scale) || model.scale.length!==2 || !model.scale.every(finite) || model.scale[1]<=0) return null
   const [a,b]=model.scale
   const z=a+b*linear(model.w,features(t))
   return finite(z) ? sigmoid(z) : null

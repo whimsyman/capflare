@@ -55,6 +55,33 @@ test('range levels and compression use only real prior minutes, excluding the qu
   assert.ok(setup.capGrowth > 6);
 });
 
+test('a delayed quote cannot see later observations or overlapping volume windows', () => {
+  const at = now - 90_000;
+  const delayed = row({ priceAt: at });
+  const range = evaluateSetup(delayed, points.slice(-5), now);
+  assert.equal(range.sampleCount, 4);
+  assert.equal(range.breakout, null);
+  const data = [
+    { time: at - 5 * minute, price: .0001, volume: {m5:2250}, liquidity:16000 },
+    { time: now - 5 * minute, price: .0001, volume: {m5:500}, liquidity:16000 },
+    { time: now - 3 * minute, price: .0001, liquidity:100 },
+    { time: at + 10_000, price: 9 }
+  ];
+  const flow = evaluateSetup(delayed, data, now);
+  assert.equal(flow.sampleCount, 3);
+  assert.equal(flow.volumeRatio, 2);
+  assert.equal(flow.liquidityGrowth, 25);
+});
+
+test('an independent quote conflict disqualifies an otherwise early setup', () => {
+  const conflict = { ...quote, reference: {price: .00013, source: 'Jupiter', at: now} };
+  assert.equal(evaluateSetup(quote, points, now).stage, 'Early');
+  const result = evaluateSetup(conflict, points, now);
+  assert.equal(result.stage, 'Excluded');
+  assert.equal(result.score, 0);
+  assert.match(result.disqualifiers[0], /disagree/);
+});
+
 test('fast polls, repeated values, large gaps and pool changes do not invent support or a breakout price', () => {
   const rapid = Array.from({ length: 12 }, (_, i) => ({ time: now - (i + 1) * 10_000, price: .0001 + i / 1e8 }));
   const changed = points.map((p, i) => ({ ...p, pairAddress: i >= 8 ? 'pool' : 'other' }));

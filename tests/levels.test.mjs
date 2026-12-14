@@ -75,6 +75,19 @@ test('pool and quote-source changes rebase until a comparable quote arrives', ()
   assert.equal(a.scan(7, 30).length, 1);
 });
 
+test('a provider time gap resets the crossing baseline even when requests are close together', () => {
+  const a = tracker();
+  a.scan(1, 0, { priceAt: start - 80_000 });
+  a.add(asset.id, 'above', 2, start);
+  assert.equal(a.scan(3, 100).length, 0);
+  assert.equal(a.scan(1, 110).length, 0);
+  assert.equal(a.scan(2, 120).length, 1);
+  const b = tracker();
+  b.scan(1, 0, { priceAt: start - 80_000 });
+  b.add(asset.id, 'above', 2, start);
+  assert.equal(b.scan(3, 40).length, 1);
+});
+
 test('creation rejects absent, stale, duplicate, invalid or already-crossed targets', () => {
   const a = tracker();
   assert.throws(() => a.add(asset.id, 'above', 2, start), /fresh/);
