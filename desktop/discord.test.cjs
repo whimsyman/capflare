@@ -19,6 +19,7 @@ async function fixture(t, options = {}) {
   let clock = 100
   // Fake storage only in these isolated tests. smoke.cjs checks real safeStorage.
   const discord = createDiscord({ file, now: () => clock, storage: {
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     isAsyncEncryptionAvailable: async () => options.available !== false,
     encryptStringAsync: async s => Buffer.from(s.split('').reverse().join('')),
     decryptStringAsync: async b => ({ result: b.toString().split('').reverse().join('') })
