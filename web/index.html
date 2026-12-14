@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Scan micro-cap crypto markets for unusual volume, buying pressure and price momentum. Track signals and watch tokens as the market moves.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://cdn.dexscreener.com https://static.datapi.jup.ag https://coin-images.coingecko.com; connect-src 'self' https://api.dexscreener.com https://api.jup.ag https://api.geckoterminal.com https://pumpdata.fun; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <meta name="theme-color" content="#0b0d10">
+  <title>Capflare · Breakout scanner</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="preload" href="./inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header><div class="wrap header">
+    <a class="brand" href="#scanner" aria-label="Capflare home">
+      <svg viewBox="23 40 205 185" aria-hidden="true"><path fill="currentColor" d="M26 174 105 46h45L71 174zm64 0 79-128h53l-48 77h51L107 220l28-46Z"/></svg>Capflare
+    </a>
+    <nav aria-label="Pages">
+      <a href="#scanner" data-nav="scanner"><i data-icon="radar"></i>Scanner</a>
+      <a href="#watchlist" data-nav="watchlist"><i data-icon="star"></i>Watchlist<span id="saved-count"></span></a>
+      <a href="#signals" data-nav="signals"><i data-icon="history"></i>Signal log</a>
+    </nav>
+    <div class="tools">
+      <button id="search" title="Search tokens (/)"><i data-icon="search"></i><span>Search tokens</span><kbd>/</kbd></button>
+      <button class="btn square" id="alerts" title="Alerts" aria-label="Alerts"><i data-icon="bell"></i></button>
+      <a class="btn primary" id="desktop" title="Download for Windows 64-bit" href="https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe" target="_blank" rel="noopener noreferrer"><i data-icon="download"></i><span>Desktop app</span></a>
+    </div>
+  </div></header>
+  <main class="wrap">
+    <div class="heading">
+      <div class="title"><h1 id="page-title">Breakout scanner</h1><button id="status" class="status" title="Feed details">Scanning</button></div>
+      <div class="scan"><span id="countdown" role="timer">Fetching markets…</span><button id="refresh" class="square btn" aria-label="Refresh markets" title="Refresh now"><i data-icon="refresh"></i></button></div>
+    </div>
+    <div id="notice" role="status"></div>
+    <section id="leaders" aria-label="Market highlights"></section>
+    <section id="controls" aria-label="Scanner filters"></section>
+    <section id="results" aria-label="Market results"></section>
+    <noscript>Capflare requires JavaScript to fetch live markets.</noscript>
+  </main>
+  <footer class="wrap">
+    <div><button id="method"><i data-icon="info"></i>How scoring works</button><span>Signals reflect recent activity. Micro-caps can lose all their value.</span></div>
+    <div class="credits"><a href="https://dexscreener.com" target="_blank" rel="noreferrer">DEX Screener</a> · <a target="_blank" href="https://jup.ag" rel="noreferrer">Jupiter</a> · <a target="_blank" href="https://pumpdata.fun" rel="noreferrer">pumpdata.fun</a> · <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Powered by CoinGecko</a></div>
+  </footer>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div role="status" id="toast"></div>
+</body>
+</html>

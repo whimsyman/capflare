@@ -1,0 +1,55 @@
+{
+  "name": "capflare",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live microcap momentum scanner for Windows",
+  "author": "whimsyman",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron smoke.cjs --headless",
+    "dist": "node make-icon.cjs && electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "tar": "8.1.8",
+    "minimatch@>=7": "11.0.13",
+    "@electron/asar": "4.3.4",
+    "rimraf": "6.1.4"
+  },
+  "build": {
+    "appId": "dev.justloofy.capflare",
+    "productName": "Capflare",
+    "artifactName": "Capflare-Windows-${arch}.${ext}",
+    "files": [
+      "main.cjs",
+      {
+        "from": "../web",
+        "to": "web",
+        "filter": ["**/*"]
+      }
+    ],
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "win": {
+      "icon": "dist/icon.png",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createStartMenuShortcut": true
+    }
+  }
+}
