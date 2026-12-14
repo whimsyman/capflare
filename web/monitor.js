@@ -4,7 +4,8 @@ import {getReport} from './cloud.js';
 import {createWalletTracker} from './wallets.js';
 import {predict} from './model.js';
 import {activeEntries,priority,sample} from './outcomes.js';
-import {observe} from './plots.js';
+import {observe,recentQuotes} from './plots.js';
+import {evaluateLive,rankedSetups} from './radar.js';
 
 const prioritySort=(a,b)=>priority(b)-priority(a)||b.earlyScore-a.earlyScore||b.volume.m5-a.volume.m5;
 export function createMonitor({get,store}) {
@@ -36,6 +37,7 @@ export function createMonitor({get,store}) {
     const fromServer=m.report?.walletFlow?.[t.address];
     const wallet=t.chain==='solana' ? (time-m.wallets?.asOf<600_000 && flow || time-m.report?.asOf<480_000 && fromServer || null) : null;
     const row=measure({...t,wallet},time,previous.get(t.id));
+    row.setup=evaluateLive(row,m.report?.setups?.ranges?.[row.id],recentQuotes(row),Date.now());
     row.forecast=predict(m.report?.model,row,time);
     return row;
   }
@@ -66,7 +68,7 @@ export function createMonitor({get,store}) {
   }
   async function fast(tokens,watches,current,filters){
     const selection=new Map();
-    for (const t of [current,...watches.slice(0,12),...tokens.filter(t=>matches(t,filters)),...tokens]) {
+    for (const t of [current,...watches.slice(0,12),...rankedSetups(tokens).slice(0,7),...tokens.filter(t=>matches(t,filters)),...tokens]) {
       if(t?.id)selection.set(t.id,t);
       if(selection.size>=24)break;
     }
@@ -91,5 +93,14 @@ export function createMonitor({get,store}) {
     m.fastFailed=!applied.length;
     return result.sort(prioritySort);
   }
-  return Object.assign(m,{scan,fast,rescore,pullWallets,cloud});
+  async function lookup(chain,address){
+    const data=await fetchFastQuotes({watchlist:[{chain,address}],signal:AbortSignal.timeout(8000)});
+    const id=chain+':'+(chain==='solana'?address:address.toLowerCase());
+    const found=data.tokens.find(t=>t.id===id);
+    if(!found)throw new Error('No matching pool');
+    const row=enrich(found,data.fetchedAt);
+    observe([row],data.fetchedAt);
+    return row;
+  }
+  return Object.assign(m,{scan,fast,rescore,pullWallets,cloud,lookup});
 }

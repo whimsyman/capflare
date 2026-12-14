@@ -35,7 +35,12 @@ test('USD closes are ordered, time-limited, deduplicated and cached', async t =>
   const points = await fetchHistory(token)
   assert.equal(points.source, 'GeckoTerminal')
   assert.equal(points.estimated, false)
-  assert.deepEqual([...points], [{ time: end - 3 * minute, price: 1 }, { time: end, price: 4 }])
+  assert.equal(points.intervalMs, minute)
+  assert.deepEqual([...points], [
+    { time: end - 3 * minute, price: 1, open: 1, high: 2, low: 0.5, volume: 100 },
+    // Inconsistent OHLC is unusable as a candle but the real close remains.
+    { time: end, price: 4, volume: 100 },
+  ])
   assert.deepEqual(await fetchHistory(token), points)
   assert.equal(fetch.mock.callCount(), 1)
   const url = new URL(fetch.mock.calls[0].arguments[0])
@@ -131,6 +136,7 @@ test('Robinhood 24h uses completed five-minute bars and separate cache keys', as
   }))
   assert.equal((await fetchHistory(sats)).length, 2)
   const day = await fetchHistory(sats, { hours: 24 })
+  assert.equal(day.intervalMs, 5 * minute)
   assert.deepEqual(day.map(p => p.price), [3, 17, 18])
   assert.equal(day.at(-1).time, stop)
   const url = new URL(fetch.mock.calls[1].arguments[0])
@@ -157,4 +163,95 @@ test('24h backup joins two twelve-hour windows at a consistent SOL rate', async 
   assert.equal(ranges[0][2], '5m')
   assert.deepEqual(day.map(p => p.price), [0.1, 0.1])
   assert.equal(day.estimated, true)
+})
+
+const mer = {
+  chain: 'solana', dex: 'meteora', address: 'B7e4nEFFZcPj5i1E3pg8HNfm4LFucAUNVQZ82Yd3tech',
+  pairAddress: '8rPbjJQKbdy55j8TPpJvKioPes1cy6ztSPJhf8eEJH89',
+}
+const pool = {
+  address: mer.pairAddress, current_price: 2, token_x: { address: mer.address, price: 99 },
+  token_y: { address: 'So11111111111111111111111111111111111111112', price: 50 },
+}
+const dammUrl = 'https://damm-v2.datapi.meteora.ag/pools/' + mer.pairAddress
+const dammCandle = (timestamp, volume) => ({ timestamp, open: 1, high: 3, low: 0.5, close: 2, volume })
+
+test('Mermail falls back to verified Meteora pool trades, excluding inactive and unfinished buckets', async t => {
+  const { fetchHistory } = await api(t)
+  let to
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('geckoterminal')) return new Response(null, { status: 429 })
+    if (url === dammUrl) return ok(pool)
+    const params = new URL(url).searchParams
+    to = Number(params.get('end_time'))
+    return ok({ timeframe: '5m', data: [
+      dammCandle(to, 20), dammCandle(to - 300, 0),
+      dammCandle(to - 600, 30), dammCandle(to + 300, 35),
+    ] })
+  })
+  const points = await fetchHistory(mer)
+  assert.equal(fetch.mock.callCount(), 3)
+  const url = new URL(fetch.mock.calls[2].arguments[0])
+  assert.equal(url.origin + url.pathname, dammUrl + '/ohlcv')
+  assert.equal(url.searchParams.get('timeframe'), '5m')
+  assert.equal(to - Number(url.searchParams.get('start_time')), 71 * 300)
+  assert.equal(points.estimated, true)
+  assert.equal(points.intervalMs, 5 * minute)
+  assert.match(points.source, /Meteora.*current SOL\/USD/)
+  assert.deepEqual([...points], [
+    { time: (to - 300) * 1000, price: 100, open: 50, high: 150, low: 25, volume: 30 },
+    { time: (to + 300) * 1000, price: 100, open: 50, high: 150, low: 25, volume: 20 },
+  ])
+  assert.deepEqual(await fetchHistory(mer, { geckoOnly: true }), [])
+  assert.equal(await fetchHistory(mer), points)
+  assert.equal(fetch.mock.callCount(), 3)
+})
+
+test('Meteora 24h backfill joins four non-overlapping pages, newest first', async t => {
+  const { fetchHistory } = await api(t)
+  const ranges = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('geckoterminal')) return new Response(null, { status: 404 })
+    if (url === dammUrl) return ok(pool)
+    const params = new URL(url).searchParams
+    const from = Number(params.get('start_time')), to = Number(params.get('end_time'))
+    ranges.push([from, to])
+    return ok({ timeframe: '5m', data: [dammCandle(from, 12), dammCandle(to, 24)] })
+  })
+  const points = await fetchHistory(mer, { hours: 24 })
+  assert.equal(ranges.length, 4)
+  assert.equal(ranges[0][1] + 300 - ranges.at(-1)[0], 86400)
+  assert.ok(ranges.every(([from, to], i) => to - from === 71 * 300 && (!i || to === ranges[i - 1][0] - 300)))
+  assert.equal(points.length, 8)
+  assert.ok(points.every((p, i) => !i || p.time > points[i - 1].time))
+  const sixHours = await fetchHistory(mer)
+  assert.deepEqual([...sixHours], points.slice(-2))
+  assert.equal(ranges.length, 4)
+})
+
+test('Meteora never substitutes an unrelated mint, unknown quote or invalid conversion', async t => {
+  const { fetchHistory } = await api(t)
+  const bad = [
+    { ...pool, token_x: { address } },
+    { ...pool, token_y: { address, price: 3 } },
+    { ...pool, token_y: { ...pool.token_y, price: 0 } },
+    { ...pool, token_y: { ...pool.token_y, price: 5000 } },
+    { ...pool, address: pairAddress },
+  ]
+  const attempts = bad.length
+  const fetch = t.mock.method(globalThis, 'fetch', async url => url === dammUrl
+    ? ok(bad.pop()) : new Response(null, { status: 404 }))
+  for (let i = 0; i < attempts; i++) assert.deepEqual(await fetchHistory(mer), [])
+  assert.equal(fetch.mock.callCount(), attempts * 2)
+  assert.equal(bad.length, 0)
+})
+
+test('pumpdata OHLC prices use the visible exchange rate and volume is already in USD', async t => {
+  const { fetchHistory } = await api(t)
+  t.mock.method(globalThis, 'fetch', async () => ok({ ...backup(address), candles: [
+    [...candle(end - 2 * minute, 1), 23],
+    [...candle(end - minute, 2), 24],
+  ] }))
+  const points = await fetchHistory({ ...token, pairAddress: null })
+  assert.deepEqual(points.at(-1), { time: end, price: 100, open: 50, high: 100, low: 25, volume: 24 })
 })

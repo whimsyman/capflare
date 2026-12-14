@@ -1,8 +1,8 @@
 import {matches, DAY, HOUR} from './signals.js';
 
-export const labelStage = stage => ({Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Danger:'Danger'}[stage] || 'Momentum');
+export const labelStage = stage => ({Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Early:'Early setup',Building:'Building',Excluded:'Filtered out',Danger:'Danger'}[stage] || 'Momentum');
 export const earlyStage = t => t.stage==='Watch' || t.stage==='Accelerating';
-export const signalScore = t => earlyStage(t) ? t.earlyScore : t.score;
+export const signalScore = t => t.stage==='Early' ? t.setup?.score ?? t.score : earlyStage(t) ? t.earlyScore : t.score;
 export const actionable = t => t.eligible && (earlyStage(t) || t.stage==='Breakout');
 export function priority(t) {
   // Keep warnings searchable, but out of the featured list.
@@ -23,7 +23,7 @@ const isActive = (e,now) => !e.final && now-e.start <= DAY+300_000;
 export const activeEntries = (log,now) => log.filter(e=>isActive(e,now));
 export const multiples=[2,5,10,100];
 
-export function followSignals(previous,tokens,now,capacity=600) {
+export function followSignals(previous,tokens,now,capacity=600,strategy='signals') {
   const quotes=new Map(tokens.map(t=>[t.id,t]));
   const old=previous.filter(e=>now-e.start<14*DAY);
   const seen=new Set();
@@ -51,10 +51,13 @@ export function followSignals(previous,tokens,now,capacity=600) {
   }
   const added=[];
   for(const t of tokens) {
-    if(!matches(t)||!actionable(t)||seen.has(t.id)||!(t.price>0)||!t.buys.m5||!t.sells.m5) continue;
+    const qualifies=strategy==='setups' ? t.setup?.stage==='Early' : matches(t)&&actionable(t);
+    if(!qualifies||seen.has(t.id)||!(t.price>0)||!t.buys.m5||!t.sells.m5) continue;
     const {id,symbol,address,chain,image,stage,price,marketCap}=t;
     seen.add(id);
-    added.push({id,symbol,chain,address,image,stage,score:signalScore(t),price,start:now,last:now,
+    const signal=strategy==='setups' ? {stage:'Early',score:t.setup.score,rangeHigh:t.setup.breakout,rangeLow:t.setup.support,
+      buyPct:t.setup.buyPct,volumeRatio:t.setup.volumeRatio,change5m:t.change.m5,reason:t.setup.reasons?.[0]} : {stage,score:signalScore(t)};
+    added.push({id,symbol,chain,address,image,...signal,price,start:now,last:now,
       low:price,peak:price,entryCap:marketCap,peakCap:marketCap,current:price,cap:marketCap,
       checkpoints:{},hits:{},forecast:t.forecast??null,risk:t.riskScore});
   }
@@ -80,13 +83,16 @@ export function alertState(tokens, settings, filters, saved, prior, cooldowns, n
     const hazard=t.stage==='Danger' && settings.danger && saved(t.id);
     if(!hazard && (settings.onlySaved ? !saved(t.id) : !matches(t,filters))) continue;
     const rightStage=settings.mode==='all' || (settings.mode==='early' ? earlyStage(t) : t.stage==='Breakout');
-    const qualified=actionable(t) && rightStage && signalScore(t)>=settings.threshold;
+    const setup=settings.mode==='setups' && !hazard;
+    const qualified=setup ? t.setup?.stage==='Early' && t.setup.score>=settings.threshold
+      : actionable(t) && rightStage && signalScore(t)>=settings.threshold;
     if(!qualified && !hazard) continue;
-    const key=t.id+':'+t.stage;
-    active.set(t.id,t.stage);
-    if(prior && settings.enabled && prior.get(t.id)!==t.stage && now-(cooldowns.get(key)||0)>=HOUR) {
+    const stage=setup?'Early':t.stage;
+    const key=t.id+':'+stage;
+    active.set(t.id,stage);
+    if(prior && settings.enabled && prior.get(t.id)!==stage && now-(cooldowns.get(key)||0)>=HOUR) {
       cooldowns.set(key,now);
-      fresh.push(t);
+      fresh.push(setup?{...t,stage,reasons:t.setup.reasons}:t);
     }
   }
   for (const [key,stamp] of cooldowns) if(now-stamp>HOUR) cooldowns.delete(key);

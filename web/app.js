@@ -5,8 +5,11 @@ import {fetchWallet} from './wallets.js';
 import {renderWallets,inspectWallet} from './wallet-ui.js';
 import {labHTML} from './lab.js';
 import {renderPhantom,phantomTokenLink} from './phantom.js';
-import {priority,labelStage,alertState,eventLog,followSignals,actionable,signalScore,earlyStage} from './outcomes.js';
+import {stats,priority,labelStage,alertState,eventLog,followSignals,actionable,signalScore,earlyStage} from './outcomes.js';
 import {icon,esc,chainName,network,avatar,fmt,money,price,factor,pct,percent,ageText,short,dateTime,copy,scoreBadge} from './ui.js';
+import {createLevels} from './levels.js';
+import {setupPage,setupDetail} from './setup-ui.js';
+import {createPaper} from './paper.js';
 import {plot} from './plots.js';
 
 const $ = s => document.querySelector(s);
@@ -36,8 +39,10 @@ const monitor=createMonitor({get,store});
 let following=get('following',[]);
 let alerts={enabled:false,threshold:55,onlySaved:false,mode:'all',events:[],unread:0,danger:true,...get('alerts',{})};
 let fastLoading=false, nextFast=0, detailMetric='price',detailScore='early';
+let setupLog=get('setup-log',[]);
+const setupFilters={tab:'candidates',order:'evidence'};
 let logPage='lab', logOrder='start', logDesc=true;
-const logSorters={start:e=>e.start,score:e=>e.score,entry:e=>e.entryCap,peak:e=>e.peak/e.price,latest:e=>e.current/e.price,final:e=>e.final?e.current/e.price:null};
+const logSorters={start:e=>e.start,score:e=>e.score,entry:e=>e.entryCap,peak:e=>e.peak/e.price,low:e=>e.low/e.price,latest:e=>e.current/e.price,final:e=>e.final?e.current/e.price:null};
 
 const closeChart=()=>{detailID='';detailHours=6;detailMetric='price';};
 const stageTag=t=>'<span class="stage '+esc(t.stage||'Quiet')+'">'+esc(labelStage(t.stage))+'</span>';
@@ -45,7 +50,9 @@ let filters = {...defaults,...get('filters',{})};
 let tokens = [], meta = {}, page = 'scanner', group='all', sort='priority', desc=true, limit=30;
 let lastScan = 0, nextScan = 0, loading = false, failure = '', modal='', detailID='', detailHours=6;
 let currentResults = [], lastStart = 0, lastScores = null, notified = new Map();
-const titles = {wallets:'Wallet radar',scanner:'Breakout scanner',watchlist:'Watchlist',signals:'Signal log'};
+const levels=createLevels({show,close:()=>dialog.close(),toast,openToken:id=>details(id),get,store});
+const paper=createPaper({show,close:()=>dialog.close(),toast,refresh:()=>{if(page==='paper')render();},openToken:id=>details(id)});
+const titles = {paper:'Paper trades',setups:'Early setups',wallets:'Wallet radar',scanner:'Breakout scanner',watchlist:'Watchlist',signals:'Signal log'};
 
 for (const i of $$('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
 if (isDesktop) $('#desktop').remove();
@@ -63,7 +70,7 @@ function showStatus() {
   $('#refresh').disabled = loading || Date.now()-lastStart<10_000;
   const rapid=$('#rapid');
   if(rapid){
-    rapid.hidden=page!=='scanner'&&page!=='watchlist';
+    rapid.hidden=!['scanner','watchlist','paper','setups'].includes(page);
     rapid.textContent=monitor.fastFailed?'Retrying fast scan':'10s priority';
     rapid.title=monitor.lastFast?'Checked '+monitor.fastCount+' priority quotes at '+new Date(monitor.lastFast).toLocaleTimeString()+'. Providers may cache prices.':'Priority tokens are requested every 10 seconds.';
     rapid.classList.toggle('delayed',monitor.fastFailed);
@@ -94,12 +101,16 @@ function processAlerts() {
 }
 function record(rows= tokens){
   const at=Date.now();
+  paper.observe(tokens,at);
+  levels.observe(tokens,at);
+  setupLog=followSignals(setupLog,rows,at,300,'setups');
+  store('setup-log',setupLog);
   log=followSignals(log,rows,at);
   store('signals',log);
   processAlerts();
 }
 function redraw(rapid=false) {
-  if(!rapid || page==='scanner'||page==='watchlist') render(rapid);
+  if(!rapid || ['scanner','watchlist','setups','paper'].includes(page)) render(rapid);
   if(modal==='details') details(detailID,true);
   if(modal==='feed') feedInfo();
   showStatus();
@@ -117,7 +128,7 @@ async function scan() {
   showStatus();
   if(!tokens.length) render();
   try {
-    const data=await monitor.scan(watches,log,byId(detailID),following,enrichmentDone);
+    const data=await monitor.scan([...paper.watchlist(),...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone);
     tokens=data.tokens;
     lastScan=data.fetchedAt;
     meta={sources:data.sources,warnings:data.warnings};
@@ -138,7 +149,7 @@ async function fastScan(){
   nextFast=Date.now()+10_000;
   fastLoading=true;
   try{
-    const result=await monitor.fast(tokens,watches,byId(detailID),filters);
+    const result=await monitor.fast(tokens,[...paper.watchlist(),...levels.watchlist(),...watches],byId(detailID),filters);
     if(lastStart!==version || loading || !monitor.lastFast)return;
     tokens=result;
     record(tokens.filter(t=>t.observedAt===monitor.lastFast));
@@ -301,24 +312,34 @@ function renderTable() {
     <tbody>${items.slice(0,limit).map(marketRow).join('')}</tbody></table>
     </div>${more(items.length)}`;
 }
+function selectedLog(){
+  if(logPage==='publicSetups')return monitor.report?.setups?.signals||[];
+  if(logPage==='setups')return setupLog;
+  return logPage==='cloud'?monitor.report?.signals||[]:log;
+}
 function renderLog(){
   const report=monitor.report;
-  $('#controls').innerHTML='<div class="tabs results-tabs">'+[['lab','Performance'],['cloud','Cloud log'],['device','On this device']].map(([k,v])=>`<button data-log="${k}" aria-pressed="${logPage===k}" class="tab">${v}</button>`).join('')+'</div>';
+  $('#controls').innerHTML='<div class="tabs results-tabs">'+[['lab','Performance'],['setups','My setups'],['publicSetups','Cloud setups'],['cloud','Cloud log'],['device','Device log']].map(([k,v])=>`<button data-log="${k}" aria-pressed="${logPage===k}" class="tab">${v}</button>`).join('')+'</div>';
   if(logPage==='lab'){
     $('#results').innerHTML=labHTML(report,log,null);return;
   }
-  const cloud=logPage==='cloud';
-  const entries=[...(cloud?report?.signals||[]:log)];
+  const cloud=logPage==='cloud'||logPage==='publicSetups';
+  const setups=logPage==='setups'||logPage==='publicSetups';
+  const entries=[...selectedLog()];
   const by=logSorters[logOrder];
   entries.sort((a,b)=>by(a)==null?by(b)==null?0:1:by(b)==null?-1:(logDesc?-1:1)*(by(a)-by(b)));
-  const message=cloud?(report?'Last cloud scan '+dateTime(report.asOf)+'. Up to 80 recent public signals.':'Waiting for the public collector.'):'Entries recorded while this device is scanning.';
-  const intro=`<div class="ledger-title"><p>${message} Changes use observed prices before trading costs.</p><button class="btn" data-do="export">${icon('download',15)} Save JSON</button></div>`;
+  const message=cloud?(report?'Last cloud scan '+dateTime(report.asOf)+(setups?'. Up to 50 recent public setups.':'. Up to 80 recent public signals.'):'Waiting for the public collector.'):'Entries recorded while this device is scanning.';
+  const results=setups?(cloud?report?.setups?.stats:stats(entries)):null;
+  const summary=results?`<div class="set-intro ledger-review"><div><strong>${results.count} early signals · ${results.settled} with a 24h quote</strong>
+     <p>${results.mature?`Of ${results.mature} past the 24h window, ${results.hits[0]} reached 2×, ${results.halved} fell by half and ${results.missed} missed the final quote. Median 24h change · ${percent(results.median==null?null:100*results.median)}.`:'Peak gains, losses and median returns will appear after the first 24-hour window.'}</p></div>
+     <a class="btn" href="#setups">Live setups</a></div>`:'';
+  const intro=summary+`<div class="ledger-title"><p>${message} Changes use observed prices before trading costs.</p><button class="btn" data-do="export">${icon('download',15)} Save JSON</button></div>`;
   if(!entries.length){
-    $('#results').innerHTML=intro+empty('history','Waiting for signals','Eligible accumulation, acceleration and breakout events are recorded from the first observation.');return;
+    $('#results').innerHTML=intro+empty('history','Waiting for signals',setups?'The first qualifying Early setup for each token is recorded here. Developing candidates are excluded.':'Eligible accumulation, acceleration and breakout events are recorded from the first observation.');return;
   }
   const heading=(label,key)=>key?`<th><button data-order="${key}">${label}${icon(key===logOrder?'down':'sort',13)}</button></th>`:'<th>'+label+'</th>';
   $('#results').innerHTML=intro+`<div class="tablebox ledger"><table><thead><tr>
-  ${[['Token'],['Detected','start'],['First stage'],['Entry cap','entry'],['Peak cap'],['15m'],['1h'],['Peak','peak'],['Latest','latest'],['24h','final']].map(([label,key])=>heading(label,key)).join('')}
+  ${[['Token'],['Detected','start'],['First stage'],['Entry cap','entry'],['Peak cap'],['15m'],['1h'],['Peak','peak'],...(setups?[['Low','low']]:[]),['Latest','latest'],['24h','final']].map(([label,key])=>heading(label,key)).join('')}
   </tr></thead><tbody>${entries.slice(0,limit).map(e=>{
     const gain=p=>p==null?'—':percent((p/e.price-1)*100);
     const token=byId(e.id);
@@ -326,12 +347,12 @@ function renderLog(){
     <td>${identity(token||e,true)}</td><td>${dateTime(e.start)}</td><td>${stageTag(e)}</td><td>${money(e.entryCap)}</td>
     <td>${money(e.peakCap)}${e.millionAt?'<small class="reached">$1M in '+esc(ageText(e.millionAt-e.start))+'</small>':''}</td>
     <td>${gain(e.checkpoints?.[15])}</td><td>${gain(e.checkpoints?.[60])}</td>
-    <td>${gain(e.peak)}</td><td>${gain(e.current)}<small>${esc(ageText(Math.max(0,Date.now()-e.last)))} ago</small></td>
+    <td>${gain(e.peak)}</td>${setups?'<td>'+gain(e.low)+'</td>':''}<td>${gain(e.current)}<small>${esc(ageText(Math.max(0,Date.now()-e.last)))} ago</small></td>
     <td>${e.final?gain(e.current):Date.now()-e.start>DAY+300_000?'Missed':'Pending'}</td></tr>`;
   }).join('')}</tbody></table></div>${more(entries.length)}`;
 }
 function exportLog(){
-  const data=logPage==='cloud'?monitor.report?.signals||[]:log;
+  const data=selectedLog();
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
   a.download='capflare-'+logPage+'-'+new Date().toISOString().slice(0,10)+'.json';
@@ -339,7 +360,7 @@ function exportLog(){
 }
 function eventRecord(d){
   if(byId(d.event))return details(d.event);
-  const source=logPage==='cloud'?monitor.report.signals:log;
+  const source=selectedLog();
   const e=source.find(e=>e.id===d.event&&e.start===+d.start);
   if(!e)return;
   show('history-entry',esc(e.symbol),`<p>${esc(chainName(e.chain))} · ${short(e.address)} ${copy(e)}</p>
@@ -349,16 +370,25 @@ function eventRecord(d){
 function render(rapid=false) {
   $('#phantom-panel').hidden=page!=='wallets';
   if(page!=='wallets') $('#phantom-panel').replaceChildren();
+  $('#early-count').textContent=tokens.filter(t=>t.setup?.stage==='Early'&&Date.now()-t.observedAt<=120_000).length||'';
   $('#saved-count').textContent = watches.length || '';
   const results=$('#results'), leaders=$('#leaders');
   $('#notice').innerHTML = failure ? '<div class="notice">'+icon('warning',16)+esc(failure)+'</div>' : '';
   if(!rapid)$('#controls').innerHTML='';
   leaders.innerHTML='';
+  if(page==='paper') {results.innerHTML=paper.html(tokens);return;}
   if(page==='signals') return renderLog();
   if(page==='wallets') return walletPage();
   if(!tokens.length && loading) {
     if(page==='scanner') leaders.innerHTML='<div class="leader shimmer"></div>'.repeat(3);
     results.innerHTML='<div class="shimmer waiting" aria-label="Loading quotes"></div>';
+    return;
+  }
+  if(page==='setups'){
+    const view=setupPage({tokens,entries:setupLog,filters:setupFilters,limit,more,empty,identity,star});
+    $('#controls').innerHTML=view.controls;
+    results.innerHTML=view.results;
+    $('#setup-order').onchange=ev=>{setupFilters.order=ev.target.value;limit=30;render();};
     return;
   }
   if(page==='scanner') {
@@ -402,6 +432,8 @@ function details(id,maintain=false) {
     else toast('Quote unavailable for this token.');
     return;
   }
+  const expanded=maintain && $('#dialog .setup-explain')?.open;
+  const style=maintain && id===detailID && $('#dialog .large')?.dataset.style==='candles'?'candles':'line';
   const fit=maintain && $('#dialog .large')?.dataset.fit==='yes' && $('#dialog .large')?.dataset.range===String(detailHours) && $('#dialog .large')?.dataset.metric===detailMetric;
   if(id!==detailID){
     detailHours=1;detailMetric='price';detailScore=t.stage==='Breakout'?'momentum':'early';
@@ -424,7 +456,7 @@ function details(id,maintain=false) {
   if(w)flow.push(['Winning buyers',w.winnerBuys??'—'],['Winning sellers',w.winnerSells??'—'],['Early winners',w.earlyWinners??'—'],['Bot buyers',w.botBuys??'—'],['Linked timing',w.clusterSize??'—'],['Creator sold',w.devSoldPct==null?'—':fmt(w.devSoldPct)+'%']);
   const early=detailScore==='early';
   const parts=early?t.earlyParts:t.parts, penalty=early?t.earlyPenalty:t.penalty;
-  const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(t.change[k])}</button>`).join('');
+  const buttons=intervals.map(([h,k,p])=>`<button data-hours="${h}" aria-pressed="${h===detailHours}">${p} ${percent(cap?null:t.change[k])}</button>`).join('');
   const metric=cap?money(t.marketCap):price(t.price);
   show('details',esc(t.symbol),`
     <div class="detail-top">${identity(t)}${star(t)}</div>
@@ -432,13 +464,15 @@ function details(id,maintain=false) {
     <div class="priceline"><strong>${metric}</strong><div class="periods">
       <button data-metric="price" aria-pressed="${!cap}">Price</button><button data-metric="cap" aria-pressed="${cap}">Market cap</button>
     </div></div>
-    <div class="changes selectable" aria-label="Select period by price change">${buttons}</div>
-    <div class="large" data-range="${detailHours}" data-metric="${detailMetric}" data-fit="${fit?'yes':'no'}" data-plot="${esc(id)}"></div>
+    <div class="changes selectable" aria-label="Select period by ${cap?'market cap':'price'} change">${buttons}</div>
+    <div class="large" data-style="${style}" data-range="${detailHours}" data-metric="${detailMetric}" data-fit="${fit?'yes':'no'}" data-plot="${esc(id)}"></div>
     ${panelGrid(pairs)}
-    <p class="chart-note">${period} price changes and trading totals come from ${esc(t.source)}. ${cap?'Market cap uses reported observations only. ':''}Updated ${new Date(t.observedAt).toLocaleTimeString()}.</p>
-    <div class="detail-actions">${phantomTokenLink(t)}
+    <p class="chart-note">${period} ${cap?'trading totals from '+esc(t.source)+'. Changes use the nearest reported cap at each period start. ':'price changes and trading totals from '+esc(t.source)+'. '}Updated ${new Date(t.observedAt).toLocaleTimeString()}.</p>
+    <div class="detail-actions"><button class="btn primary full" data-paper-order="${esc(t.id)}">Paper trade</button>${phantomTokenLink(t)}
       <a class="btn full" target="_blank" rel="noreferrer" href="https://dexscreener.com/${esc(t.chain)}/${esc(t.pairAddress || t.address)}">DEX Screener ${icon('outward',16)}</a>
     </div>
+    <button class="price-watch" data-levels="${esc(t.id)}">${icon('bell',14)} Set a price alert</button>
+    ${setupDetail(t,setupLog.find(e=>e.id===id))}
     <div class="split"><h3>Signal breakdown <button class="hint" data-do="method" title="How scoring works">${icon('info',15)}</button></h3>${scoreBadge(early?t.earlyScore:t.score)}</div>
     <div class="periods factor-switch"><button data-breakdown="early" aria-pressed="${early}">Early · ${t.earlyScore}</button><button data-breakdown="momentum" aria-pressed="${!early}">Momentum · ${t.score}</button></div>
     <p>${t.reasons.slice(0,3).map(esc).join(' · ')}</p>
@@ -452,6 +486,7 @@ function details(id,maintain=false) {
     <h3>24h outlook</h3>
     <p>${t.forecast==null?'No validated forecast for this token. Check Signal log → Performance to see the model’s progress.':'Estimated probability of ending at 2× or more after modeled costs: '+fmt(t.forecast*100,2)+'%. Historical performance can change.'}</p>
     <div id="comparison"></div>`,maintain);
+  if(expanded && $('#dialog .setup-explain'))$('#dialog .setup-explain').open=true;
   plot(dialog.querySelector('.large'),t,detailHours,detailMetric);
   const data=monitor.report?.contexts?.[t.address];
   if(t.chain==='solana' && data){
@@ -465,11 +500,31 @@ function searchDialog() {
   show('searchbox','Search tokens',`<label class="query">${icon('search')}<input id="query" type="search" placeholder="Token, symbol or address" autocomplete="off" aria-label="Search all scanned tokens"></label><div id="matches"></div>`);
   const q = $('#query');
   function resultList() {
-    const term=q.value.toLowerCase().trim();
+    const address=q.value.trim();
+    const term=address.toLowerCase();
+    const solana=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
+    const evm=/^0x[0-9a-fA-F]{40}$/.test(address);
+    const direct=solana||evm;
     const items=tokens.filter(t=>[t.name,t.symbol,t.address,t.chain].some(s=>s.toLowerCase().includes(term)));
-    $('#matches').innerHTML=`<p>${term?items.length+' matches':'Top results'} in ${tokens.length} scanned tokens</p>`+
+    const available=direct && !items.some(t=>solana?t.address===address:t.address.toLowerCase()===term);
+    $('#matches').innerHTML=(available?`<div class="lookup">${solana?'':`<select aria-label="Network">${['ethereum','base','bsc','arbitrum','polygon'].map(c=>'<option value="'+c+'">'+esc(chainName(c))+'</option>').join('')}</select>`}<button class="btn primary" id="lookup">Look up ${solana?'Solana ':''}contract</button></div>`:'')+`<p>${term?items.length+' matches':'Top results'} in ${tokens.length} scanned tokens</p>`+
       items.slice(0,30).map(t=>`<button class="match" data-open="${esc(t.id)}">${identity(t,true)}<span>${money(t.marketCap)}</span>${scoreBadge(t.score)}</button>`).join('')+
-      (items.length?'':'<p>Try a different symbol or a shorter part of the contract address.</p>');
+      (items.length||available?'':'<p>Try a symbol or paste a full Solana or EVM contract address.</p>');
+    const find=$('#lookup');
+    if(find)find.onclick=async()=>{
+      if(find.disabled)return;
+      find.disabled=true;find.textContent='Finding pool…';
+      try {
+        const row=await monitor.lookup(solana?'solana':$('.lookup select').value,address);
+        if(!find.isConnected||!dialog.open)return;
+        tokens=[row,...tokens.filter(t=>t.id!==row.id)];
+        paper.observe(tokens);levels.observe(tokens);
+        details(row.id);
+      } catch {
+        find.disabled=false;find.textContent='Retry lookup';
+        toast('No live pool found. Check the address and network.');
+      }
+    };
   }
   q.oninput=resultList;
   q.onkeydown=ev=>{if(ev.key==='Enter') $('#matches button')?.click();};
@@ -503,13 +558,13 @@ function filterDialog() {
 }
 function alertDialog() {
   alerts.unread=0;store('alerts',alerts);showStatus();
-  show('alerts','Market alerts',`<form id="alerts-form">
+  show('alerts','Market alerts',`<button class="btn full" data-levels="all">Manage price alerts ${icon('bell',15)}</button><form id="alerts-form">
     <label class="check"><input type="checkbox" name="enabled" ${alerts.enabled?'checked':''}>Enable alerts on this device</label>
     <div class="fieldgrid"><label>Minimum score<input name="threshold" type="number" min="1" max="100" value="${alerts.threshold}" required></label>
     <label>Track<select name="scope"><option value="all">Scanner filters</option><option value="watch" ${alerts.onlySaved?'selected':''}>Watchlist only</option></select></label></div>
-    <label>Signal type<select name="mode">${[['all','Early signals and breakouts'],['early','Accumulating or accelerating'],['break','Breakouts only']].map(([key,label])=>`<option value="${key}" ${alerts.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label>Signal type<select name="mode">${[['all','Early signals and breakouts'],['setups','Early setups only'],['early','Accumulating or accelerating'],['break','Breakouts only']].map(([key,label])=>`<option value="${key}" ${alerts.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
     <label class="check"><input name="danger" type="checkbox" ${alerts.danger?'checked':''}>Warn on danger for any saved token</label>
-    <p>Early stages use the early score. Breakouts use momentum. After the first scan, new matches can alert once per stage per hour. Keep Capflare running.</p>
+    <p>Early setups use their own evidence score. Accumulation uses the early score. Breakouts use momentum. After the first scan, new matches can alert once per stage per hour. Keep Capflare running.</p>
     ${isDesktop&&window.capflareDiscord?`<fieldset class="discord"><legend>Discord</legend>
     <label class="check"><input type="checkbox" name="discord" ${alerts.discord?'checked':''}>Forward alerts to a channel</label>
     <input type="password" name="webhook" placeholder="https://discord.com/api/webhooks/…" aria-label="Discord webhook URL" autocomplete="off">
@@ -558,6 +613,8 @@ function method() {
   show('method','How scoring works',`<p>Capflare ranks recent momentum on a 0–100 scale. A score of 80 does not mean an 80% chance of a gain. The weights are rules of thumb and have no validated prediction rate.</p>
   <h3>Early score</h3>
   <p>Volume pickup earns 25 points, buy demand 20, broader participation 15, liquidity and holder growth 15, organic and tracked wallet activity 15, and early timing 10. It can flag buying pressure while the price is flat or down slightly.</p>
+  <h3>Early setups</h3><p>The Setups page independently screens $10K–$1M caps with at least $5K liquidity, two-sided trades, limited prior gains and risk below 45. Building candidates have some evidence of demand. Early requires at least 60 points, volume pace of at least 1.25×, consistent buying and growth in liquidity, traders or holders.</p>
+  <p>Demand earns 25 points, pace 20, participation 20, liquidity 15 and price compression 20. Risk lowers the total. At least five prior minutes with varying quotes establish a range. Early needs price inside a range no wider than 18%, or stronger buyer and price checks when the range is unavailable. The setup log tracks 24h outcomes separately.</p>
   <h3>Momentum</h3><p>Price gains supply 30 points, volume acceleration 25, buy pressure 15, trading activity 15 and liquidity 15. The five-minute volume ratio compares with the previous 55 minutes or available pool history, with at least ten minutes and $100 of baseline volume.</p>
   <h3>Stages and risks</h3><p>Building up includes accumulation and acceleration. Breakouts require strong recent price and momentum data. Large prior moves are flagged as overextended. Danger takes priority at 60 risk points. Quiet means no stage was detected. Rankings prioritize active signals and push overextended and dangerous pairs down.</p>
   <p>Quality checks include $5K of liquidity, a 2% depth-to-cap ratio, $500 of five-minute trading, at least ten trades including two each way, and risk below 55. Scores deduct 35% of risk points, with further limits when quality checks fail. Organic and wallet data cover only selected assets. Wallet counts do not establish distinct owners.</p>
@@ -570,17 +627,20 @@ function method() {
 function feedInfo() {
   show('feed','Market data',`<div class="split"><b>${tokens.length} quotes</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
     <p>${esc(failure || (loading?'Scanning for live markets…':'Live quotes refresh about once a minute. Providers may cache data.'))}</p>
-    <p>The 10s scan checks up to 24 priority tokens, including the open token and up to 12 saved tokens. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
+    <p>The 10s scan checks up to 24 priority tokens, prioritizing the open token, paper positions, price alerts, saved tokens and emerging setups. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
     <h3>Cloud collector</h3><p>${monitor.report?'Last scan '+dateTime(monitor.report.asOf)+' · '+fmt(monitor.report.observations,0)+' observations.':'Waiting for the collector.'} ${monitor.cloudError?'Latest request failed.':''}</p>
     <h3>Sources this scan</h3><p>${esc(meta.sources?.join(' · ')||'None yet')}</p>
     <p class="warn">${esc(meta.warnings?.join(' '))}</p>
     <p>DEX Screener provides pool quotes. Jupiter and GeckoTerminal also supply trending tokens and backup quotes. pumpdata.fun adds Solana launches. Quotes may vary between pools. We use reported market cap, without substituting fully diluted value.</p>
-    <p>Charts combine one- or five-minute GeckoTerminal closes, cloud observations and local quotes. Some Solana charts use pumpdata.fun at the current SOL/USD rate. Where history is missing, prices come from local observations or estimates using reported changes.</p>
+    <p>Charts combine one- or five-minute GeckoTerminal closes, cloud observations and local quotes. Some charts use pumpdata.fun or Meteora with a current conversion rate. Dashed sections in a detail line mark gaps. Candles require real market bars. Estimated highlights may use reported price changes.</p>
     <p>Watchlists, alert settings and followed addresses stay on this device. Providers receive the addresses you look up or follow. The cloud collector independently tracks public markets. Phantom connects only when requested.</p>`);
 }
 const actions = {
+  setupAlerts:()=>{alertDialog();$('#alerts-form select[name="mode"]').value='setups';},
+  setupHistory:()=>{logPage='setups';location.hash='#signals';},
+  resetSetups:()=>{Object.assign(setupFilters,{tab:'candidates',order:'evidence',small:false,solana:false,tight:false,pace:false});limit=30;render();},
   export:exportLog,close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
-  more:()=>{limit+=30; if(page==='signals') renderLog();else renderTable();},
+  more:()=>{limit+=30; if(page==='signals') renderLog();else if(page==='setups')render();else renderTable();},
   top:()=>window.scrollTo({top:0,behavior:'smooth'}),
   clear:()=>{filters={...defaults};group='all';if(dialog.open)dialog.close();applyFilters();}
 };
@@ -600,6 +660,8 @@ document.addEventListener('click',async ev=>{
   else if(d.do && Object.hasOwn(actions,d.do)) actions[d.do]();
   else if(d.hours) {detailHours=+d.hours;details(detailID,true);}
   else if(d.metric){detailMetric=d.metric;details(detailID,true);}
+  else if(d.setupTab){setupFilters.tab=d.setupTab;limit=30;render();}
+  else if(d.setupFlag){setupFilters[d.setupFlag]=!setupFilters[d.setupFlag];limit=30;render();}
   else if(d.breakdown){detailScore=d.breakdown;details(detailID,true);}
   else if(d.log){logPage=d.log;limit=30;renderLog();}
   else if(d.order){logDesc=logOrder===d.order?!logDesc:true;logOrder=d.order;renderLog();}

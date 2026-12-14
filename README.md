@@ -1,16 +1,35 @@
-# Capflare 2
+# Capflare 2.1
 
-[Live scanner](https://capflare.justloofy.dev/) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Windows x64 installer](https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe) · [Checksums](https://github.com/whimsyman/capflare/releases)
+[Live scanner](https://capflare.justloofy.dev/) · [Early setups](https://capflare.justloofy.dev/#setups) · [Paper trading](https://capflare.justloofy.dev/#paper) · [Wallet radar](https://capflare.justloofy.dev/#wallets) · [Performance](https://capflare.justloofy.dev/#signals) · [Windows x64 installer](https://github.com/whimsyman/capflare/releases/latest/download/Capflare-Windows-x64.exe) · [Checksums](https://github.com/whimsyman/capflare/releases)
 
 Capflare watches small crypto markets for unusually broad buying, increasing volume and changes in liquidity. The website and desktop scanner work without a login. Connecting a wallet is optional.
+
+## Start with Setups
+
+[Early setups](https://capflare.justloofy.dev/#setups) checks $10K–$1M market caps, at least $5K in liquidity, two-sided trading, price extension, recent drawdowns, and available risk flags. The list can be empty. Use **Under $100K** to narrow the cap range or **Tight range** to require a measured price range of 12% or less. These display filters are separate from alert settings.
+
+- **Building** means the screen found some demand but still needs confirmation. Each card explains what to check.
+- **Early** requires at least 60 evidence points, volume at least 1.25 times its comparison pace, sustained buying, and growth in participation, holders or liquidity. When enough prices exist, the current quote must sit inside a prior range no wider than 18%. The cold-start path requires additional participation and buying-volume evidence with limited price movement.
+- **Filtered out** explains failed checks on other tokens within the cap range. Missing audit information can still leave risks undetected.
+
+The [screening rules](web/setups.js) score buy demand (25), volume pace (20), participation (20), liquidity (15) and price compression (20), with deductions for risk. These points have no validated success rate. Levels use previous observations of the same pool over up to 30 minutes. The latest price is excluded from the prior high and low. A gap longer than 5¼ minutes breaks the history. Growth in rolling totals is distinct from actual net money flow.
+
+**Track record** opens the signal log. **My setups** saves signals observed while this device is scanning. **Cloud setups** tracks the independent three-minute scanner and displays its 50 most recent entries. Each version records one qualifying Early observation per token per 24-hour window plus a five-minute grace period. They can see different tokens or record different entry prices. The summaries include failed moves and missing outcomes. The device keeps up to 300 setup entries and the collector keeps up to 600, for at most 14 days.
+
+## Practice a trade
+
+[Paper trades](https://capflare.justloofy.dev/#paper) starts with $10,000 in virtual cash. Open a setup or token and select **Paper trade**. Adjust size, fees, slippage, stop, profit target and optional trailing exit. The initial assumptions are $100 per position, 1% fees and 1% adverse slippage on each side, a 15% stop and a 50% target. These are configurable simulation settings. The simulator supports 12 simultaneous long positions and a 1,000-trade journal. Use **Export JSON** before resetting the local account.
+
+Keep the app running. Simulated exits use observed quotes and may fill past a configured level. Price movement between scans, real order depth and the ability to sell cannot be reproduced. No order is sent to Phantom or any exchange.
 
 ## Find early activity
 
 1. Select **Building up** to see accumulation and acceleration. For the smallest assets, set **Filters → Maximum cap** to 100000. The default range is $10K–$3M with $3K or more in liquidity.
 2. Compare **Early** with **Momentum**. Early gives weight to growth in participation and liquidity, unusual volume and buy pressure while the price can still be flat. Momentum rewards strength already visible in the price. Both scores are rule-based rankings. Neither is a probability.
 3. Open a token to inspect the [score components](web/flow.js), risk deductions, trading activity, chain and address. Risk checks include thin or falling liquidity, concentrated holdings, authority settings, suspicious turnover, a lack of sells, sampled developer sales and closely timed wallet activity where data is available.
-4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Percentages on the period buttons refer to the price. Market cap uses reported observations only. **Fit data** zooms into the available history. Newly created pools and missing quotes can leave gaps.
-5. Star a token to keep tracking it. Use the bell for early signals, breakouts or both. A saved token can also trigger a danger warning. The first scan sets a baseline and repeat alerts for the same token and stage are limited to one per hour.
+4. Switch between **5m**, **1h**, **6h** and **24h**. Each period changes the time axis and trading totals. Period buttons show changes for the selected metric. Market cap changes require a reported baseline within 65 seconds of the five-minute boundary or two minutes of longer boundaries. **Fit data** zooms into the available history. Dashed line sections mark missing intervals. Use the pointer or arrow keys to inspect observations. **Candles** requires at least two valid completed market bars in the selected window. An unavailable interval stays empty.
+5. Search by name or paste a full Solana or EVM token contract for a direct pool lookup. Star a token to keep tracking it. Use the bell for early signals, breakouts or both. A saved token can also trigger a danger warning. **Setups → Setup alerts** selects the Early rule and uses your chosen scanner or watchlist scope. The first scan sets a baseline and repeat alerts for the same token and stage are limited to one per hour.
+6. **Set a price alert** creates a one-time crossing alert above or below the current USD price. It checks consecutive observations from the same pool and source. After a restart or a gap over two minutes, it starts a new baseline. Manage these alerts from the bell. System notifications require opt-in.
 
 | Stage | Meaning |
 | --- | --- |
@@ -40,15 +59,15 @@ Wallet radar samples pump.fun activity including large buys, sells and creator s
 
 ## Validate the signals
 
-**Signal log → Performance** shows the cloud study and current validation status. **Cloud log** contains recent shared observations. **On this device** contains locally observed signals including temporary gains and losses. An eligible stage starts a 24-hour watch. Price changes at 15m, 1h, 6h and 24h use the first observation within five minutes of each mark. Missing checkpoints remain missing. Peak and low values reflect available scans. The ledger tracks 2×, 5×, 10× and 100× moves plus the first observed crossing of $1M market cap. Results exclude costs and execution risk.
+**Signal log → Performance** shows the cloud study and current validation status. **Cloud log** contains recent shared observations. **Device log** contains locally observed signals including temporary gains and losses. An eligible stage starts a 24-hour watch. Price changes at 15m, 1h, 6h and 24h use the first observation within five minutes of each mark. Missing checkpoints remain missing. Peak and low values reflect available scans. The ledger tracks 2×, 5×, 10× and 100× moves plus the first observed crossing of $1M market cap. Results exclude costs and execution risk.
 
 A separate forward model records qualifying tokens including quiet ones and evaluates a 2× price at the 24h endpoint under assumed costs of 1% per side. It withholds forecasts until at least 30 mature cohort days, sufficient examples, adequate coverage and independent time-split performance checks. There is no guarantee it will pass. The historical launch chart is a separate pump.fun comparison measured from minute five using intraday peak market caps. It cannot establish live scanner performance. See [study design, missing data and limitations](research/README.md).
 
 ## Providers and storage
 
-[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles converted at the current SOL/USD rate. Dashed card charts use estimates from reported price changes when history is scarce.
+[DEX Screener](https://docs.dexscreener.com/api/reference) supplies discovery and trading data. [Jupiter](https://jup.ag/) provides Solana coverage, holder and activity metrics. [GeckoTerminal](https://www.geckoterminal.com/) supplies pool discovery and chart closes. [Powered by CoinGecko](https://www.coingecko.com/en/api). [pumpdata.fun](https://pumpdata.fun/) adds launches, wallet classifications, trade samples and backup Solana candles converted at the current SOL/USD rate. [Meteora DAMM v2](https://damm-v2.datapi.meteora.ag/api-docs/openapi.json) supplies fallback five-minute candles for eligible pools converted using the current quote currency rate. These conversions are labeled. Dashed card charts use estimates from reported price changes when history is scarce.
 
-The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
+The client sends market and wallet queries directly to the relevant providers. Chart requests can include the selected token address. Paper positions, alert settings, watchlists, preferences and local observations are stored on this device. Active data and research state live in a private database schema. The public endpoint returns a limited market report and token chart observations.
 
 ## Development
 

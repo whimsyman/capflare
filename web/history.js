@@ -1,10 +1,15 @@
 // Public API limits (per IP) are shared with other tabs and devices.
 // GeckoTerminal documents ~10 requests/min, including discovery. Use up to
 // 6/min here. pumpdata.fun allows one scan at once and 300 keyless scans/day.
+// Meteora DAMM v2 allows 10/s. Only use it for direct, on-demand backfill.
 // https://api.geckoterminal.com/docs/index.html  https://pumpdata.fun/openapi.json
+// https://damm-v2.datapi.meteora.ag/api-docs/openapi.json
 const minute = 60_000
 const intraday = { interval: 1, limit: 360 }
 const day = { interval: 5, limit: 288 }
+const meteoraIntraday = { interval: 5, limit: 72 }
+const wrappedSol = 'So11111111111111111111111111111111111111112'
+const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 const networks = new Map(Object.entries({
   ethereum: 'eth', solana: 'solana', base: 'base', bsc: 'bsc',
   polygon: 'polygon_pos', arbitrum: 'arbitrum', optimism: 'optimism',
@@ -16,6 +21,8 @@ const networks = new Map(Object.entries({
 }))
 const gecko = { limit: 6, requests: [], resume: 0 }
 const pump = { limit: 5, requests: [], resume: 0 }
+const meteora = { limit: 10, requests: [], resume: 0 }
+const meteoraPages = new Map()
 const cache = new Map()
 let pumpQueue = Promise.resolve()
 
@@ -26,7 +33,7 @@ async function request(url, provider, signal) {
   if (now < provider.resume || provider.requests.length >= provider.limit) return null
   provider.requests.push(now)
   try {
-    const timeout = AbortSignal.timeout(provider === gecko ? 4500 : 8000)
+    const timeout = AbortSignal.timeout(provider === pump ? 8000 : 4500)
     const response = await fetch(url, {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
@@ -44,21 +51,34 @@ async function request(url, provider, signal) {
   return null
 }
 
-function closes(rows, unit, { interval, limit }, rate = 1) {
+function closes(rows, unit, { interval, limit }, rate = 1, volumeIndex = 5) {
   if (!Array.isArray(rows) || !Number.isFinite(rate) || rate <= 0) return []
   const now = Date.now()
   const windowSize = interval * limit * minute
   const points = new Map()
   for (const row of rows) {
     if (!Array.isArray(row) || !Number.isFinite(row[0]) || !Number.isFinite(row[4])) continue
-    // Both APIs timestamp candle opens. Chart the close at the interval end.
+    // All feeds timestamp candle opens. Chart the close at the interval end.
     const time = row[0] * unit + interval * minute
     const price = row[4] * rate
+    const volume = row[volumeIndex]
+    // Some sources repeat the prior close in buckets without any swaps.
+    if (volume === 0) continue
     if (time > now - windowSize && time <= now && price > 0 && Number.isFinite(price)) {
-      points.set(time, { time, price })
+      const point = { time, price }
+      const [, open, high, low, close] = row
+      if ([open, high, low].every(Number.isFinite) && low > 0 &&
+          low <= Math.min(open, close) && high >= Math.max(open, close) &&
+          Number.isFinite(high * rate)) {
+        Object.assign(point, { open: open * rate, high: high * rate, low: low * rate })
+      }
+      if (Number.isFinite(volume) && volume > 0) point.volume = volume
+      points.set(time, point)
     }
   }
-  return [...points.values()].sort((a, b) => a.time - b.time)
+  return Object.assign([...points.values()].sort((a, b) => a.time - b.time), {
+    intervalMs: interval * minute,
+  })
 }
 
 async function poolHistory({ chain, pairAddress, address }, range, signal) {
@@ -95,16 +115,65 @@ async function pumpHistory(address, range, signal) {
   }
   // The backup feed reports real token/SOL candles plus one current SOL/USD
   // quote. Keep the conversion visible, as it excludes historic SOL/USD drift.
-  const points = closes(rows, 1, range, rate)
+  // Column 5 is the SOL amount. Column 6 is the provider's USD volume.
+  const points = closes(rows, 1, range, rate, 6)
   return Object.assign(points, { source: 'pumpdata.fun (at current SOL/USD)', estimated: true })
+}
+
+async function meteoraHistory({ address, pairAddress }, range, signal) {
+  // Dexscreener groups multiple Meteora programs together. Only accept a
+  // verified DAMM v2 pool with the requested mint priced in SOL or USDC.
+  if (typeof pairAddress !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pairAddress)) return []
+  // Reuse pool metadata and the latest page if a user toggles 6h / 24h.
+  const now = Date.now()
+  for (const [key, entry] of meteoraPages) if (entry.expires <= now) meteoraPages.delete(key)
+  const url = `https://damm-v2.datapi.meteora.ag/pools/${pairAddress}`
+  const pool = meteoraPages.get(url)?.value ?? await request(url, meteora, signal)
+  if (pool?.address !== pairAddress || pool.token_x?.address !== address) return []
+  const quote = pool.token_y
+  if (![wrappedSol, usdc].includes(quote?.address) || !Number.isFinite(quote.price) || quote.price <= 0) return []
+  // Check simultaneous market references, never the historical candles.
+  // A large unit/quote discrepancy would create jumps at archive boundaries.
+  const usd = pool.token_x.price
+  if (Number.isFinite(usd) && usd > 0 && Number.isFinite(pool.current_price)) {
+    const ratio = pool.current_price * quote.price / usd
+    if (ratio < 0.5 || ratio > 2) return []
+  }
+  if (!meteoraPages.has(url)) meteoraPages.set(url, { value: pool, expires: now + minute })
+
+  // The smallest interval is five minutes. Request up to six hours per
+  // page, newest first, with inclusive UNIX-second bounds on candle opens.
+  const bars = range === day ? day : meteoraIntraday
+  const step = bars.interval * minute / 1000
+  let to = Math.floor(Date.now() / (step * 1000)) * step - step
+  const rows = []
+  for (let remaining = bars.limit; remaining > 0; remaining -= meteoraIntraday.limit) {
+    const from = to - (meteoraIntraday.limit - 1) * step
+    signal?.throwIfAborted()
+    const pageUrl = `${url}/ohlcv?timeframe=5m&start_time=${from}&end_time=${to}`
+    const page = meteoraPages.get(pageUrl)?.value ?? await request(pageUrl, meteora, signal)
+    if (page?.timeframe !== '5m' || !Array.isArray(page.data)) break
+    if (!meteoraPages.has(pageUrl)) meteoraPages.set(pageUrl, { value: page, expires: now + minute })
+    for (const bar of page.data) {
+      if (!Number.isFinite(bar?.volume) || bar.volume <= 0 || bar.timestamp < from || bar.timestamp > to) continue
+      rows.push([bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume])
+    }
+    to = from - step
+  }
+  const currency = quote.address === wrappedSol ? 'SOL' : 'USDC'
+  return Object.assign(closes(rows, 1000, bars, quote.price), {
+    source: `Meteora DAMM v2 (at current ${currency}/USD)`, estimated: true,
+  })
 }
 
 /**
  * Up to 6h of completed one-minute closes, or five-minute closes when hours=24.
- * Results are oldest first with gaps preserved.
- * Returns [{time: epoch milliseconds, price: USD}, ...] or [] when unavailable.
- * On success the array has .source (credit this in the UI) and .estimated
- * (true for USD converted at a single SOL/USD reference price). Caller aborts
+ * Meteora backfill uses five-minute bars for both windows.
+ * Results are oldest first with gaps preserved or [] when unavailable.
+ * Each point has time (close, epoch ms) and price (close, USD), plus optional
+ * open, high, low, and volume in USD when supplied by the provider.
+ * On success the array has .intervalMs, .source (credit this in the UI) and
+ * .estimated (true for USD converted at a single reference price). Caller aborts
  * reject. Results stay in memory for one minute. Prefer just the first three
  * cards every few minutes plus user-requested details, not the full table.
  */
@@ -115,9 +184,13 @@ export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false
   const key = `${token.chain}:${token.address}:${token.pairAddress}:${range.interval}`
   const now = Date.now()
   for (const [id, entry] of cache) if (entry.expires <= now) cache.delete(id)
-  if (cache.has(key)) return cache.get(key).points
+  const cached = cache.get(key)?.points
+  if (cached && (!geckoOnly || cached.source === 'GeckoTerminal')) return cached
 
   let points = await poolHistory(token, range, signal)
+  if (points.length < 2 && !geckoOnly && token.chain === 'solana' && token.dex === 'meteora') {
+    points = await meteoraHistory(token, range, signal)
+  }
   const isPump = token.chain === 'solana' && (token.address.endsWith('pump') ||
     ['pumpfun', 'pumpswap'].includes(token.dex))
   if (points.length < 2 && isPump && !geckoOnly) {

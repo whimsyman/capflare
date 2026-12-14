@@ -6,6 +6,7 @@ import {fetchHistory} from '../../../web/history.js';
 import {measure, matches} from '../../../web/signals.js';
 import {createWalletTracker} from '../../../web/wallets.js';
 import {sample, activeEntries, followSignals, stats, priority} from '../../../web/outcomes.js';
+import {collectSetups} from '../../../web/radar.js';
 import {dueQuotes, updateCohort, splitCohort, trainModel, predict, fetchLaunch} from '../../../web/model.js';
 
 const sql=postgres(Deno.env.get('SUPABASE_DB_URL')!,{
@@ -35,8 +36,10 @@ async function run(ticket:string) {
     const active=previous.active||[];
     const history=previous.log||[];
     const follow=activeEntries(history,start);
+    const setupFollow=activeEntries(previous.radar?.log||[],start);
+    const developing=(previous.radar?.keep||[]).filter(e=>e.until>start);
     const discovery=await fetchMarkets({
-      watchlist:[...dueQuotes(active,start),...follow],signal:AbortSignal.timeout(22_000)
+      watchlist:[...dueQuotes(active,start),...follow,...setupFollow,...developing],signal:AbortSignal.timeout(22_000)
     });
     const now=discovery.fetchedAt;
     phase='wallet activity';
@@ -61,6 +64,7 @@ async function run(ticket:string) {
     }
     for(const t of tokens) t.forecast=predict(model,t,now);
     const log=followSignals(history,tokens.sort((a,b)=>priority(b)-priority(a)),now,900);
+    const radar=collectSetups(tokens,previous.radar,now);
     const counts={};
     const matching=tokens.filter(t=>matches(t));
     for(const t of matching) counts[t.stage]=(counts[t.stage]||0)+1;
@@ -77,7 +81,7 @@ async function run(ticket:string) {
     const accumulated=(previous.accumulated||0)+archive.length;
     const summary={
       version:2, started:previous.started||now, asOf:now, scheduleMinutes:3,
-      scannedTokens:tokens.length, matching:matching.length,counts,
+      setups:radar.report,scannedTokens:tokens.length, matching:matching.length,counts,
       sources:discovery.sources,warnings:[...discovery.warnings,...(report?.warnings||(!report?['Wallet feed unavailable']:[]))].slice(0,6),
       observations:accumulated+pending.length,active:pending.length,
       model, stats:stats(log,now), signals:log.slice(0,80).map(({image,...e})=>e),
@@ -86,7 +90,7 @@ async function run(ticket:string) {
       walletFlow:Object.fromEntries(matching.filter(t=>t.wallet).slice(0,80).map(t=>[t.address,t.wallet])),
       stageStats:['Watch','Accelerating','Breakout'].map(stage=>({stage,...stats(log.filter(e=>e.stage===stage),now)}))
     };
-    const marks=tokens.filter(t=>t.price>0 && t.marketCap>=1000).slice(0,360)
+    const marks=tokens.filter(t=>t.price>0 && t.marketCap>=1000).slice(0,450)
       .map(t=>({asset:t.id,price:t.price,cap:t.marketCap}));
     // Use three spare GeckoTerminal requests per cycle for older chart points
     // preceding the first scanner quote. Never backfill outcomes or cap values.
@@ -99,7 +103,7 @@ async function run(ticket:string) {
       checked[t.id]=now+(points.length?86_400_000:3_600_000);
       return points.map(p=>({asset:t.id,stamp:p.time,price:p.price}));
     }))).flat();
-    const state={started:summary.started,active:pending,model,accumulated,launchCache,checked,
+    const state={radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
       log:log.map(({image,...e})=>e),samples:tokens.map(sample),wallets:tracker.serialize()};
     phase='persist';
     await sql.begin(async tx=>{
