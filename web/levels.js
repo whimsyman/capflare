@@ -31,7 +31,7 @@ export function crossedLevel(rule, before, after, now) {
     before.price > rule.target && after.price <= rule.target;
 }
 
-export function createLevels({ show, close, toast, openToken, get, store }) {
+export function createLevels({ show, close, toast, openToken, get, store, onTrigger }) {
   let state = restore(get(KEY, null));
   const quotes = new Map();
   const save = () => store(KEY, state);
@@ -61,6 +61,7 @@ export function createLevels({ show, close, toast, openToken, get, store }) {
   }
 
   function announce(records) {
+    if (onTrigger) return onTrigger(records,state.native);
     const r = records[0];
     const text = r.symbol + ' reached ' + price(r.price) + ' · ' + r.direction + ' ' +
       detailedPrice(r.target) + (records.length > 1 ? ' · +' + (records.length - 1) + ' more' : '');
@@ -233,5 +234,6 @@ export function createLevels({ show, close, toast, openToken, get, store }) {
   if (typeof window !== 'undefined') window.addEventListener('storage', event => {
     if (event.key === 'capflare.' + KEY) { state = restore(get(KEY, null)); update(Date.now()); }
   });
-  return { watchlist, observe, open, add, count: () => state.pending.length };
+  return { watchlist, observe, open, add, count: () => state.pending.length,
+    native: () => state.native, setNative(enabled){state.native=enabled;save();} };
 }

@@ -165,3 +165,115 @@ test('restored creator sample expires after twenty minutes and stale rates canno
   assert.equal(report.sales[0].usd,null);
   assert.equal(walletView({report}).stale,true);
 });
+
+test('on-demand inspection keeps nightly P&L, token balances and recent trades independent', async t => {
+  const wallet = 'S'.repeat(44);
+  const otherMint = mint.toLowerCase();
+  let clock = now * 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const {origin, pathname, searchParams} = new URL(url);
+    calls.push([origin, pathname, opts.credentials]);
+    if (pathname.endsWith('/pnl.json')) return Response.json({
+      wallet, window: 'all', data_as_of: now - 7200, omitted: 21,
+      totals: {totals_source: 'partial', realized_sol: 12, unrealized_sol: -2,
+        pnl_sol: 8, net_sol: 4, unpriced: 3, valued_coins: 30, put_in: 15, took_out: 19},
+      coins: [
+        {mint, put_in: 5, took_out: 3, tokens_held: 2, value_sol: 4, price_sol: 2, price_source: 'fill',
+          cost_sol: 3, realized_sol: 1, unrealized_sol: 1, pnl_sol: 2, first_trade: now - 9800, last_trade: now - 8000},
+        {mint: otherMint, tokens_held: 20, realized_sol: -1, net_sol: -8, pnl_sol: -8, price_sol: null},
+        {mint: dev, tokens_held: 0, value_sol: 0, realized_sol: -2, pnl_sol: -2},
+        {mint: 'untrusted', pnl_sol: 123456}, {mint, pnl_sol: 123456}
+      ]});
+    if (pathname.endsWith('/positions.json')) return Response.json({
+      wallet, as_of: now - 30, count: 1, total_sol: 1.1, total_usd: 66, sol_usd: 60, omitted: 0,
+      mints: [{mint, tokens: 1, decimals: 6, value_sol: 1.1, value_usd: 66, source: 'live', frozen: false,
+        cost_sol: 3, realized_sol: 88, sell: 'javascript:bad'}]
+    });
+    if (pathname === '/trades/since.json') return Response.json({
+      wallets: [searchParams.get('wallets')], as_of: now, since: Number(searchParams.get('since')),
+      more: false, count: 2, trades: [
+        {...buy(wallet), mint: otherMint, sol: 1, usd: null, tokens_raw: '90000000000'},
+        {...buy(wallet), ts: now - 12, idx: 2, tokens_raw: '1234500', sol_raw: '20000111000', pool: bot}
+      ]
+    });
+    return Response.json({address: wallet, wallet: profiles[winner],
+      last_trades: {trades: [buy(winner), buy(wallet)]}});
+  });
+  const p = await fetchWallet(wallet, {details:true});
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(([origin, , credentials]) => origin === 'https://pumpdata.fun' && credentials === 'omit'));
+  assert.equal(p.netSol, 10);
+  assert.equal(p.trades.length, 1);
+  assert.equal(p.pnl.at, (now - 7200) * 1000);
+  assert.equal(p.pnl.partial, true);
+  assert.equal(p.pnl.realizedSol, 12);
+  assert.equal(p.pnl.pnlSol, 8);
+  assert.equal(p.pnl.netSol, 4);
+  assert.equal(p.pnl.coins.length, 3);
+  assert.equal(p.pnl.coins[0].tokensHeld, 2);
+  assert.equal(p.pnl.coins[0].priceSource, 'fill');
+  assert.equal(p.pnl.coins[0].lastTrade, (now - 8000) * 1000);
+  assert.equal(p.pnl.coins[1].pnlSol, null);
+  assert.equal(p.pnl.coins[1].realizedSol, -1);
+  assert.equal(p.pnl.coins[2].pnlSol, -2);
+  assert.equal(p.positions.at, (now - 30)*1000);
+  assert.equal(p.positions.partial, false);
+  assert.equal(p.positions.mints[0].tokens, 1);
+  assert.equal(p.positions.mints[0].valueUsd, 66);
+  assert.equal(p.positions.mints[0].realizedSol, undefined);
+  assert.equal(p.positions.mints[0].sell, undefined);
+  assert.equal(p.recent.partial, false);
+  assert.equal(p.recent.since, (now - 10800) * 1000);
+  assert.equal(p.recent.trades[0].tokens, 1.2345);
+  assert.equal(p.recent.trades[0].sol, 20.000111);
+  assert.equal(p.recent.trades[0].index, 2);
+  assert.equal(p.recent.trades[1].tokens, null);
+  assert.equal(p.recent.trades[1].usd, null);
+  await fetchWallet(wallet, {details:true});
+  assert.equal(calls.length, 4);
+  clock += 11000;
+  await fetchWallet(wallet, {details:true});
+  assert.equal(calls.length, 6);
+});
+
+test('an optional endpoint failure or wrong wallet cannot suppress other validated records', async t => {
+  const wallet = 'R'.repeat(44);
+  let positions = 0;
+  let clock = now * 1000;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(globalThis, 'fetch', async url => {
+    const {pathname} = new URL(url);
+    if (pathname.endsWith('/pnl.json')) return Response.json({
+      wallet: winner, window: 'all', data_as_of: now, coins: [], totals: {realized_sol: 5000}
+    });
+    if (pathname.endsWith('/positions.json')) {
+      positions++;
+      return Response.json({retry_after_s: 500}, {status:429});
+    }
+    if (pathname === '/trades/since.json') return Response.json({
+      wallets:[wallet], since: now - 2000, as_of: now, more:true,
+      trades:[buy(wallet), buy(winner), {...buy(wallet), ts:now+5}, {...buy(wallet), ts:now-7200}]
+    });
+    return Response.json({address: loser, wallet:profiles[loser]});
+  });
+  const report = await fetchWallet(wallet, {details: true});
+  assert.equal(report.netSol, null);
+  assert.equal(report.positions, null);
+  assert.equal(report.pnl, null);
+  assert.equal(report.recent.partial, true);
+  assert.deepEqual(report.recent.trades.map(t => t.address), [wallet]);
+  clock += 120000;
+  await fetchWallet(wallet, {details:true});
+  assert.equal(positions, 1);
+});
+
+test('detail calls never start after cancellation and background lookups stay single-request', async t => {
+  const fetch = mockApi(t);
+  await assert.rejects(fetchWallet(winner, {details:true, signal:AbortSignal.abort()}), {name:'AbortError'});
+  assert.equal(fetch.mock.callCount(), 0);
+  const profile = await fetchWallet(winner);
+  assert.equal(profile.pnl, undefined);
+  assert.equal(fetch.mock.callCount(), 1);
+});

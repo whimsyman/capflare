@@ -6,3 +6,7 @@ contextBridge.exposeInMainWorld('capflareDiscord', {
   save: url => ipcRenderer.invoke('discord:save', url),
   send: events => ipcRenderer.invoke('discord:send', events)
 })
+
+contextBridge.exposeInMainWorld('capflareDesktop', {
+  showNotificationTarget: () => ipcRenderer.send('notification:open')
+})

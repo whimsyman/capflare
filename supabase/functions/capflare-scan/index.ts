@@ -2,6 +2,9 @@
 // one-use ticket can trigger a scan. This function accepts no user portfolios.
 import postgres from 'npm:postgres@3.4.7';
 import {refreshListings} from './catalog.js';
+import {refreshSearches} from './searches.js';
+import {trendingTokens} from '../../../web/search-rank.js';
+import {discoveryDue} from '../../../web/discovery-log.js';
 import {backfillCandidates} from './backfill.js';
 import {currentListings, listingTokens} from '../../../web/listings.js';
 import {reliableQuote} from '../../../web/freshness.js';
@@ -46,12 +49,17 @@ async function run(ticket:string) {
     // Optional public benchmarks run alongside discovery, outside scoring.
     const benchmarks=fetchBenchmarks().catch(()=>[]);
     const directory=refreshListings(previous.phantom,start);
+    const search=refreshSearches(previous.searches,start);
     const discovery=await fetchMarkets({
-      extra:directory.then(snapshot=>listingTokens(currentListings(snapshot))),
-      watchlist:[...dueQuotes(active,start),...follow,...setupFollow,...developing],signal:AbortSignal.timeout(22_000)
+      previous:previous.samples||[],
+      extra:Promise.all([directory,search]).then(([snapshot,searches])=>[
+        ...listingTokens(currentListings(snapshot)),...trendingTokens({searches})]),
+      watchlist:[...dueQuotes(active,start),...follow,...setupFollow,...developing,
+        ...discoveryDue(previous.radar?.discoveryLog,start)],signal:AbortSignal.timeout(22_000)
     });
     const now=discovery.fetchedAt;
     const phantom=await directory;
+    const searches=await search;
     phase='wallet activity';
     const tracker=createWalletTracker(previous.wallets);
     const report=await tracker.scan({tokens:discovery.tokens,signal:AbortSignal.timeout(15_000)}).catch(()=>null);
@@ -92,7 +100,9 @@ async function run(ticket:string) {
     const accumulated=(previous.accumulated||0)+archive.length;
     const summary={
       benchmarks:await benchmarks,checkpoints:signalHistory(log,now),
-      version:2, phantom, started:previous.started||now, asOf:now, scheduleMinutes:3,
+      version:2, phantom, searches, started:previous.started||now, asOf:now, scheduleMinutes:3,
+      trends:Object.fromEntries(tokens.filter(t=>t.attention?.ranks?.length).slice(0,250)
+        .map(t=>[t.id,{ranks:t.attention.ranks,boosted:!!t.boosted}])),
       setups:radar.report,scannedTokens:tokens.length, matching:matching.length,counts,
       sources:discovery.sources,warnings:[...discovery.warnings,...(report?.warnings||(!report?['Wallet feed unavailable']:[]))].slice(0,6),
       observations:accumulated+pending.length,active:pending.length,
@@ -118,8 +128,9 @@ async function run(ticket:string) {
       return points.filter(p=>!t.createdAt || p.time>=t.createdAt).map(p=>({
         asset:t.id,stamp:p.time,price:p.price,pool:t.pairAddress,source:'GeckoTerminal'}));
     }))).flat();
-    const state={phantom,radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
-      log:log.map(({image,...e})=>e),samples:tokens.map(sample),wallets:tracker.serialize()};
+    const state={phantom,searches,radar:radar.state,started:summary.started,active:pending,model,accumulated,launchCache,checked,
+      log:log.map(({image,...e})=>e),samples:tokens.map(t=>t.attention?.ranks?.length?
+        {...sample(t),attention:{ranks:t.attention.ranks}}:sample(t)),wallets:tracker.serialize()};
     phase='persist';
     await sql.begin(async tx=>{
       if(older.length) await tx`insert into capflare.prices(asset,stamp,price,pool,source)

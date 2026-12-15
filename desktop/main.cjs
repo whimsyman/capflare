@@ -10,7 +10,7 @@ const { importMapHash } = require(path.join(site, 'release.json'))
 if (!/^sha256-[A-Za-z0-9+/]{43}=$/.test(importMapHash)) throw new Error('Invalid web release manifest')
 const externalHosts = new Set([
   'dexscreener.com', 'geckoterminal.com', 'www.geckoterminal.com', 'capflare.justloofy.dev',
-  'phantom.com', 'www.coingecko.com', 'jup.ag', 'pumpdata.fun'
+  'phantom.com', 'help.phantom.com', 'solscan.io', 'www.coingecko.com', 'jup.ag', 'pumpdata.fun'
 ])
 
 // Standard origin semantics give the bundled modules and localStorage a stable
@@ -108,10 +108,17 @@ function launch() {
       }
     })
   }
-  app.on('second-instance', () => {
+  const focusApp = () => {
+    if (window.isDestroyed()) return
     if (window.isMinimized()) window.restore()
+    window.show()
     window.focus()
+  }
+  ipcMain.on('notification:open', event => {
+    if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame &&
+        event.senderFrame?.origin === origin) focusApp()
   })
+  app.on('second-instance', focusApp)
   window.webContents.on('will-navigate', event => {
     event.preventDefault()
     openLink(event.url)

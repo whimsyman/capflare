@@ -1,5 +1,6 @@
 // The same read-only, keyless feed runs in the browser, desktop app and worker.
 import {isFreshQuote} from './freshness.js';
+import {freshRanks, rememberRanks, researchLinks} from './attention.js';
 
 const DEX = 'https://api.dexscreener.com';
 const JUP = 'https://api.jup.ag/tokens/v2';
@@ -7,8 +8,7 @@ const GECKO = 'https://api.geckoterminal.com/api/v2/networks';
 const PUMP = 'https://pumpdata.fun';
 const PERIODS = ['m5', 'h1', 'h6', 'h24'];
 const imageHosts = new Set(['cdn.dexscreener.com', 'static.datapi.jup.ag', 'coin-images.coingecko.com']);
-const geckoDiscovery = new Map();
-const launches = new Map();
+const minute = 60_000;
 
 function number(value) {
   if (typeof value === 'string' && value.trim()) value = Number(value);
@@ -84,7 +84,7 @@ function quote(asset, pair, source) {
     volume: periods(key => amount(pair.volume?.[key])),
     buys: periods(key => amount(pair.txns?.[key]?.buys)),
     sells: periods(key => amount(pair.txns?.[key]?.sells)),
-    boosted: (pair.boosts?.active > 0) || Boolean(asset.boosted)
+    boosted: asset.boosted || (pair.boosts?.active == null ? null : pair.boosts.active > 0)
   };
 }
 
@@ -176,19 +176,48 @@ function list(items) {
   return items;
 }
 
-/** Accepts { watchlist: [{ chain, address }], signal }. Addresses remain
- * quotable after leaving the public discovery lists. */
-export function fetchMarkets(options = {}) {
-  return scan(options, true);
+// Discovery and priority requests share per-session budgets. GeckoTerminal
+// leaves six calls/minute for charts and one spare. Smooth Jupiter's 30
+// requests/minute across ten-second windows. Reserve a priority request by
+// polling three lists and one audit batch. Shared IPs can throttle earlier.
+function budget(limit, interval = minute) {
+  let until = 0, times = [];
+  return {
+    take(now) {
+      times = times.filter(t => now - t < interval);
+      if (now < until || times.length >= limit) return false;
+      times.push(now);
+      return true;
+    },
+    backoff(response) {
+      const header = response.headers?.get('retry-after');
+      const now = Date.now();
+      const delay = Number(header) * 1000 || Date.parse(header) - now;
+      until = Math.max(until, now + (delay > 0 ? delay : interval));
+    }
+  };
 }
 
-/** Re-price only the requested contracts. Never recycles old prices.
- * DEX Screener may serve a cached snapshot between consecutive polls. */
-export function fetchFastQuotes(options = {}) {
-  return scan(options, false);
+export function createMarketFeed() {
+  const state = {
+    geckoDiscovery: new Map(), jupiterDiscovery: new Map(), launches: new Map(), attention: new Map(),
+    limits: {
+      'GeckoTerminal': budget(3), Jupiter: budget(5, 10_000),
+      'DEX Screener': budget(300), profiles: budget(60), 'pumpdata.fun': budget(8)
+    }
+  };
+  return {
+    // Watchlist addresses remain quotable after leaving discovery lists.
+    fetchMarkets: (options = {}) => scan(options, true, state),
+    // Re-price requested contracts only. Never recycle old prices.
+    fetchFastQuotes: (options = {}) => scan(options, false, state)
+  };
 }
 
-async function scan({ watchlist = [], signal, extra = [], checkPrices = false }, discoverMarkets) {
+export const {fetchMarkets, fetchFastQuotes} = createMarketFeed();
+
+async function scan({ watchlist = [], signal, extra = [], checkPrices = false, previous = [] },
+    discoverMarkets, {geckoDiscovery, jupiterDiscovery, launches, attention, limits}) {
   signal?.throwIfAborted();
   const sources = new Set();
   const warnings = new Set();
@@ -197,6 +226,20 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   const quotes = new Map();
   const geckoPools = new Map();
   const newListings = new Set();
+  const ranks = new Map();
+  const profiles = new Map();
+
+  function rank(id, source, window, position, at, pairAddress) {
+    if (!ranks.has(id)) ranks.set(id, []);
+    ranks.get(id).push({ source, window, rank: position, at, pairAddress });
+  }
+
+  function links(id, items, fromGecko = false) {
+    if (!Array.isArray(items) || !items.length) return;
+    const checked = researchLinks({attention: {links: items}})
+      .filter(link => fromGecko || link.label !== 'CoinGecko');
+    if (checked.length) profiles.set(id, [...(profiles.get(id) || []), ...checked]);
+  }
 
   function add(chain, address, icon, boosted) {
     const key = identity(chain, address);
@@ -209,13 +252,17 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   }
 
   async function request(provider, url, accept, timeoutMs=4200) {
+    const limit = provider === 'DEX Screener' && !url.startsWith(DEX + '/tokens/v1/')
+      ? limits.profiles : limits[provider];
     try {
+      if (!limit.take(Date.now())) throw new Error('Request budget reached');
       const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(url, {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         cache: 'no-store',
         credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error'
       });
+      if (response.status === 429) limit.backoff(response);
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const at=responseTime(response);
       accept(await response.json(),at);
@@ -226,12 +273,17 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
     }
   }
 
-  async function gecko(chain) {
-    // The small GeckoTerminal quota is shared with the candle chart.
-    // On manual rescans reuse only the candidate addresses, never old prices.
+  async function gecko(chain, refresh = true) {
+    // Keep the original rank time on a cached identity. A repeat scan still
+    // needs a new quote, and never reuses old pool prices or trading totals.
     const cached = geckoDiscovery.get(chain);
-    if (cached && Date.now() - cached.time < 60_000) {
-      for (const asset of cached.assets) add(asset.chain, asset.address, asset.image);
+    if (!refresh || (cached && Date.now() - cached.time < minute)) {
+      if (!cached || Date.now() - cached.time > 3 * minute) return;
+      for (const item of cached.assets) {
+        const asset = add(item.chain, item.address, item.image);
+        if (item.position) rank(asset.id, 'GeckoTerminal', '1h', item.position, cached.at, item.pairAddress);
+        links(asset.id, item.links, true);
+      }
       sources.add('GeckoTerminal');
       return;
     }
@@ -240,60 +292,122 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
       '/' + chain + '/trending_pools?duration=1h&include=base_token');
     const time = Date.now();
     await request('GeckoTerminal', url, (data,at) => {
-      const tokens = new Map(list(data.included).map(item => [item.id, item.attributes]));
+      const tokens = new Map(list(data.included).map(item => [item?.id, item?.attributes]));
       const entries = [];
-      for (const pool of list(data.data)) {
-        const token = tokens.get(pool?.relationships?.base_token?.data?.id);
+      for (const [index, pool] of list(data.data).slice(0, 20).entries()) {
+        const id = pool?.relationships?.base_token?.data?.id;
+        const token = tokens.get(id);
         const network = isNew ? pool?.relationships?.network?.data?.id : chain;
+        if (!network || !token?.address || id !== network + '_' + token.address) continue;
         const canonical = ({ eth:'ethereum', polygon_pos:'polygon', avax:'avalanche' })[network] || network;
         const asset = add(canonical, token?.address, token?.image_url);
         if (!asset) continue;
-        entries.push({ chain: asset.chain, address: asset.address, image: asset.image });
+        const item = { chain: asset.chain, address: asset.address, image: asset.image };
+        entries.push(item);
+        if (/^[a-z0-9-]{1,100}$/.test(token.coingecko_coin_id || '')) {
+          item.links = [{url: 'https://www.coingecko.com/en/coins/' + token.coingecko_coin_id}];
+          links(asset.id, item.links, true);
+        }
         if (isNew) newListings.add(asset.id);
         if (!pool.attributes) continue;
         const fallback = fromGecko(asset, token, pool);
         if (fallback) fallback.priceAt=at;
         keepDeepest(alternatives, fallback);
         if (!fallback?.pairAddress || !current(fallback)) continue;
+        if (!isNew) {
+          item.position = index + 1;
+          item.pairAddress = fallback.pairAddress;
+          rank(asset.id, 'GeckoTerminal', '1h', item.position, at, item.pairAddress);
+        }
         const flow = pool.attributes.transactions?.m5;
         geckoPools.set(asset.id + ':' + fallback.pairAddress, {
-          traders: amount(flow?.unique_traders), buyers: amount(flow?.buyers), sellers: amount(flow?.sellers)
+          at, traders: amount(flow?.unique_traders), buyers: amount(flow?.buyers), sellers: amount(flow?.sellers)
         });
       }
-      if (entries.length) geckoDiscovery.set(chain, { time, assets: entries });
+      geckoDiscovery.set(chain, { time, at, assets: entries });
     });
   }
 
+  // Poll the Solana trend and recent Jupiter lists on each full scan.
+  // Alternate the two supplementary lists. Bring their last identities,
+  // never their old audit totals or quotes, into the next DEX batch.
+  async function jupiter(category, refresh = true) {
+    const cached = jupiterDiscovery.get(category);
+    if (!refresh || (cached && Date.now() - cached.time < 10_000)) {
+      if (!cached || Date.now() - cached.time > 3 * minute) return;
+      for (const entry of cached.assets) {
+        const asset = add('solana', entry.address, entry.image);
+        if (entry.position) rank(asset.id, 'Jupiter', '5m', entry.position, cached.at);
+      }
+      sources.add('Jupiter');
+      return;
+    }
+    const path = category + (category === 'recent' ? '' : '/5m?limit=100');
+    await request('Jupiter', JUP + '/' + path, (data, at) => {
+      const entries = [];
+      for (const [index, t] of list(data).slice(0, 100).entries()) {
+        const key = identity('solana', t?.id);
+        if (!key) continue;
+        // Preserve public positions before applying our market cap filter.
+        const position = category === 'toptrending' ? index + 1 : null;
+        if (position) rank(key.id, 'Jupiter', '5m', position, at);
+        if (t.mcap > 10_000_000) continue;
+        const asset = add('solana', t.id, t.icon);
+        entries.push({address: asset.address, image: asset.image, position});
+        if (category === 'recent') newListings.add(asset.id);
+        const candidate = fromJupiter(asset, t, at);
+        if (candidate && alternatives.get(asset.id)?.source === 'Jupiter') alternatives.set(asset.id, candidate);
+        else keepDeepest(alternatives, candidate);
+      }
+      jupiterDiscovery.set(category, {time: Date.now(), at, assets: entries});
+    });
+  }
+
+  // Solana trades on every poll. Rotate the other four discovery lists
+  // in pairs so a normal session sees all networks across two scans.
+  const rotation = Math.floor(Date.now() / minute) % 2;
   const discover = !discoverMarkets ? [] : [
     ...['token-profiles/latest', 'token-profiles/recent-updates', 'community-takeovers/latest',
-      'token-boosts/latest', 'token-boosts/top'].map(path =>
+      'token-boosts/latest', 'token-boosts/top', 'ads/latest'].map(path =>
       request('DEX Screener', DEX + '/' + path + '/v1', data => {
-        for (const t of list(data)) add(t?.chainId, t?.tokenAddress, t?.icon, path.startsWith('token-boosts'));
-      })
-    ),
-    // Four discovery calls plus one batch lookup per normal minute.
-    ...['toptrending', 'toptraded', 'toporganicscore', 'recent'].map(category =>
-      request('Jupiter', JUP + '/' + category + (category === 'recent' ? '' : '/5m?limit=100'), (data,at) => {
-        for (const t of list(data)) {
-          if (t?.mcap > 10_000_000) continue;
-          const asset = add('solana', t?.id, t?.icon);
-          if (!asset) continue;
-          if (category === 'recent') newListings.add(asset.id);
-          const candidate = fromJupiter(asset, t,at);
-          if (candidate && alternatives.get(asset.id)?.source==='Jupiter') alternatives.set(asset.id, candidate);
-          else keepDeepest(alternatives, candidate);
+        for (const t of list(data).slice(0, 100)) {
+          // This list can span several days. Count a placement in the last
+          // day as promotion, never as evidence of public interest.
+          const ad = path === 'ads/latest';
+          if (ad) {
+            const age = Date.now() - Date.parse(t?.date);
+            if (!(age >= 0 && age < 24 * 60 * minute)) continue;
+          }
+          const asset = add(t?.chainId, t?.tokenAddress, t?.icon, ad || path.startsWith('token-boosts'));
+          if (asset) links(asset.id, t?.links);
         }
       })
     ),
-    ...['eth', 'bsc', 'base', 'new'].map(gecko),
+    jupiter('toptrending'), jupiter('recent'),
+    jupiter('toptraded', rotation === 0), jupiter('toporganicscore', rotation === 1),
+    gecko('solana'), gecko('eth', rotation === 0), gecko('new', rotation === 0),
+    gecko('base', rotation === 1), gecko('bsc', rotation === 1),
     request('pumpdata.fun', PUMP + '/graduations/since.json', data => {
       for (const t of list(data.graduations)) {
         const asset = add('solana', t?.mint);
         if (asset) newListings.add(asset.id);
       }
     }),
-    request('pumpdata.fun', PUMP + '/trending.json?window=1h', data => {
-      for (const t of [...list(data.new), ...list(data.hot)]) add('solana', t?.mint);
+    request('pumpdata.fun', PUMP + '/trending.json?window=1h&limit=50', (data, at) => {
+      // Only "hot" ranks the full eligible cohort by net SOL inflow.
+      // The new lane is for discovery and must not produce another vote.
+      for (const t of list(data.new).slice(0, 50)) {
+        const asset = add('solana', t?.mint);
+        if (asset) newListings.add(asset.id);
+      }
+      const asOf = Date.parse(data.as_of);
+      for (const [index, t] of list(data.hot).slice(0, 50).entries()) {
+        const asset = add('solana', t?.mint);
+        if (asset && data.window === '1h' && data.window_complete === true &&
+            asOf <= Date.now() && positive(t.net_sol)) {
+          rank(asset.id, 'pumpdata.fun', '1h', index + 1, Math.min(at, asOf));
+        }
+      }
     })
   ];
 
@@ -328,7 +442,10 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
           const key = identity(pair?.chainId, pair?.baseToken?.address);
           if (key?.chain !== chain || !chunk.includes(key.address)) continue;
           const row=quote(assets.get(key.id), pair, 'DEX Screener');
-          if (row) row.priceAt=at;
+          if (row) {
+            links(key.id, pair.info?.socials);
+            row.priceAt=at;
+          }
           keepDeepest(quotes, row);
         }
       }));
@@ -376,6 +493,10 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
     if (missing.length) await searchJupiter(missing,2500);
   }
   const fetchedAt=Date.now();
+  for (const [id, item] of attention) {
+    if (fetchedAt - item.at > 3 * minute) attention.delete(id);
+  }
+  const baseline = new Map(previous.map(item => [item.id, item]));
   for (const [id, token] of alternatives) {
     const primary=quotes.get(id);
     if (!primary || (!current(primary,fetchedAt) && current(token,fetchedAt))) quotes.set(id, token);
@@ -383,7 +504,7 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
   for (const [id, token] of quotes) {
     const asset = assets.get(id);
     token.image ||= asset.image;
-    token.boosted ||= Boolean(asset.boosted);
+    if (asset.boosted) token.boosted = true;
     if (asset.jupiter) token.jupiter = asset.jupiter;
     if (token.source==='Jupiter') delete token.reference;
     else if (asset.reference) token.reference=asset.reference;
@@ -393,6 +514,27 @@ async function scan({ watchlist = [], signal, extra = [], checkPrices = false },
     }
     const flow = geckoPools.get(id + ':' + token.pairAddress);
     if (flow) token.gecko = flow;
+    // A fast poll can refresh a quote or its social links without renewing
+    // attention timestamps. A full scan drops ranks that left their lists.
+    const saved = attention.get(id) || baseline.get(id);
+    if (!discoverMarkets && saved?.boosted && fetchedAt - saved.at <= 3 * minute) token.boosted = true;
+    const raw = {
+      ranks: discoverMarkets ? ranks.get(id) : saved?.attention?.ranks,
+      links: [...(profiles.get(id) || []), ...(discoverMarkets ? [] : saved?.attention?.links || [])]
+    };
+    token.attention = raw;
+    const currentRanks = discoverMarkets ? rememberRanks(token, saved, fetchedAt) : freshRanks(token, fetchedAt);
+    const checked = researchLinks(token);
+    if (currentRanks.length || checked.length) token.attention = {ranks: currentRanks, links: checked};
+    else delete token.attention;
+    if (discoverMarkets) {
+      if (token.attention || token.boosted) {
+        attention.set(id, {
+          id, pairAddress: token.pairAddress, at: fetchedAt, attention: token.attention, boosted: token.boosted
+        });
+      }
+      else attention.delete(id);
+    }
     if (newListings.has(id) && !launches.has(id) && token.marketCap >= 4500 &&
         token.liquidity >= 1500 && token.volume.m5 >= 100) {
       const { chain, address, image } = token;

@@ -1,0 +1,36 @@
+#dialog.alerts{width:min(540px,95vw);padding-bottom:0}
+.nt-tabs,.nt-delivery,.nt-entry,.nt-delivery b,.alerts legend,.nt-entry span{display:flex;align-items:center;gap:8px}
+.nt-tabs{padding:4px;background:var(--bg);border-radius:10px}
+.nt-tabs button{flex:1;border-radius:7px;color:var(--muted);padding:8px;font-size:13px;font-weight:540}
+.nt-tabs button[aria-pressed=true]{color:var(--fg);background:var(--lift)}
+.nt-tabs span{margin-left:3px;color:var(--accent)}
+.nt-delivery{justify-content:space-between;margin:18px 0 6px}
+.nt-delivery b,.alerts legend{font-weight:600;color:var(--fg)}
+.nt-delivery small,#trade-status{display:block;color:var(--muted);margin-top:4px}
+.alerts legend svg,.nt-delivery svg,.nt-entry svg{color:var(--accent)}
+#alerts-form fieldset{border:1px solid var(--line);background:#0d131f;margin:20px 0 0;padding:10px 15px 14px;border-radius:12px;min-width:0}
+#alerts-form legend{padding:0 7px;font-size:14px}
+#alerts-form label{margin:5px 0 12px;font-size:13px}
+#alerts-form .check{padding:2px 0}
+#alerts-form .check input{flex:none}
+#alerts-form p{font-size:12px;color:var(--muted);line-height:1.55;margin:0}
+#alerts-form [data-levels=all]{margin-bottom:8px;font-size:13px}
+#alerts-form .nt-save{position:sticky;bottom:0;padding:14px 0 18px;background:var(--panel);margin-top:8px;border-top:1px solid var(--line)}
+#nt-events{padding:10px 0 20px}
+#nt-events>p{padding:24px 8px;text-align:center}
+.nt-entry{border-bottom:1px solid var(--line);padding:4px;justify-content:space-between}
+.nt-entry button:first-child{flex:1;min-width:0;padding:9px 0;text-align:left}
+.nt-entry button:first-child:hover{color:var(--accent)}
+.nt-entry span{font-size:11px;color:var(--muted);margin-bottom:4px}
+.nt-entry b{font-size:13px;font-weight:520;overflow-wrap:anywhere}
+#dialog.trade-quote code{overflow-wrap:anywhere}
+#trade-status:empty{display:none}
+#nt-test:disabled{opacity:.6}
+@media(max-width:520px){
+  #dialog.alerts{padding:16px 13px 0}
+  #alerts-form .fieldgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #alerts-form fieldset{padding-inline:10px}
+  #alerts-form .fieldgrid select,#alerts-form .fieldgrid input{font-size:13px;padding:10px 6px}
+}
+.dialog-toast{position:sticky;bottom:10px;z-index:8;pointer-events:none;text-align:center;font-size:12px;line-height:1.5;background:var(--lift);border:1px solid var(--stroke);border-radius:10px;box-shadow:0 8px 24px #0006;padding:10px 14px;overflow-wrap:anywhere}
+.dialog-toast:not(.show){display:none}

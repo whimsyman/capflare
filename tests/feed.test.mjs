@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchMarkets, fetchFastQuotes } from '../web/feed.js';
+import { createMarketFeed } from '../web/feed.js';
+
+// Each test represents an independent browser session, with its own
+// request budgets and discovery history.
+let fetchMarkets, fetchFastQuotes;
+test.beforeEach(() => { ({fetchMarkets, fetchFastQuotes} = createMarketFeed()); });
 
 const mint = 'So11111111111111111111111111111111111111112';
 const evm = '0x1234567890ABCDEF1234567890ABCDEF12345678';
@@ -127,6 +132,7 @@ test('an explicit cancellation or a total outage rejects instead of fabricating 
 });
 
 test('GeckoTerminal fallback uses the matching base token and never replays a cached price', async t => {
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
   let hits = 0;
   intercept(t, ({ pathname }) => {
     if (!pathname.includes('/eth/trending_pools')) return;
@@ -188,6 +194,7 @@ test('fast quotes skip discovery, validate addresses, and never merge in an old 
 });
 
 test('new multi-chain pools only attach trader counts to the exact matching pool', async t => {
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
   const address = '0x1234567890abcdef1234567890abcdef12345670';
   intercept(t, ({ pathname }) => {
     if (!pathname.includes('/networks/new_pools')) return;
@@ -203,7 +210,10 @@ test('new multi-chain pools only attach trader counts to the exact matching pool
   });
   const result = await fetchMarkets();
   assert.equal(result.tokens[0].chain, 'base');
-  assert.deepEqual(result.tokens[0].gecko, { traders: 24, buyers: 20, sellers: 5 });
+  assert.deepEqual(result.tokens[0].gecko, {
+    at: result.tokens[0].gecko.at, traders: 24, buyers: 20, sellers: 5
+  });
+  assert.ok(Math.abs(result.tokens[0].gecko.at - result.fetchedAt) < 1000);
 });
 
 test('an exact priority mint can carry a second price without replacing pool or cap data',async t=>{
@@ -285,4 +295,208 @@ test('rapid fallback requests only absent mints and never splices a reference pr
   assert.equal(fallback.buys.m5,13);
   assert.equal(fallback.volume.m5,null);
   assert.equal(fallback.reference,undefined);
+});
+
+test('independent trends keep unfiltered positions and exact mints across priority updates', async t => {
+  const start = 1_800_000_000_000;
+  let now = start, round = 0;
+  t.mock.method(Date, 'now', () => now);
+  intercept(t, ({pathname, searchParams}) => {
+    if (pathname === '/tokens/v2/toptrending/5m') return response(round === 2 ? [] : [
+      ...(round ? [] : [{id: pairAddress, mcap: 123_000_000}]), {id: mint, mcap: 90000}
+    ]);
+    if (pathname === '/trending.json' && searchParams.get('limit') === '50') return response({
+      as_of: new Date(now - 30000).toISOString(), window: '1h', window_complete: true,
+      hot: round === 2 ? [] : [{mint, net_sol: 44}], new: [{mint}]
+    });
+    if (pathname.startsWith('/token-boosts/')) return response([
+      {chainId: 'solana', tokenAddress: mint.toLowerCase(), links: [{url: 'https://x.com/unrelated'}]}
+    ]);
+    if (pathname.startsWith('/tokens/v1/')) return response([
+      {...pair, priceUsd: '0.00' + (round + 2), info: {socials: [
+        {url: 'https://twitter.com/exact?ref=bad'}, {url: 'https://x.com.bad/evil'},
+        {url: 'https://www.coingecko.com/en/coins/imposter'}
+      ]}},
+      {...pair, baseToken: {...pair.baseToken, address: mint.toLowerCase()}}
+    ]);
+  });
+  const first = await fetchMarkets();
+  const actual = first.tokens.find(t => t.address === mint);
+  const other = first.tokens.find(t => t.address !== mint);
+  assert.equal(actual.boosted, null);
+  assert.deepEqual(actual.attention.links, [{label: 'X', url: 'https://x.com/exact'}]);
+  assert.deepEqual(actual.attention.ranks.map(r => [r.source, r.rank, r.at]),
+    [['Jupiter', 2, start], ['pumpdata.fun', 1, start - 30000]]);
+  assert.equal(other.boosted, true);
+  assert.deepEqual(other.attention.ranks, []);
+  round++;
+  now += 10000;
+  const rapid = (await fetchFastQuotes({watchlist: [actual]})).tokens[0];
+  assert.equal(rapid.price, 0.003);
+  assert.deepEqual(rapid.attention, actual.attention);
+  now += 50000;
+  const update = (await fetchMarkets()).tokens.find(t => t.address === mint);
+  assert.equal(update.attention.ranks[0].previousRank, 2);
+  assert.equal(update.attention.ranks[0].previousAt, start);
+  assert.equal(update.attention.ranks[0].rank, 1);
+  now += 60000;
+  round++;
+  const departed = (await fetchMarkets()).tokens.find(t => t.address === mint);
+  assert.deepEqual(departed.attention.ranks, []);
+});
+
+test('stale, incomplete or negative inflow lists never provide positive evidence', async t => {
+  let hot;
+  intercept(t, ({pathname}) => {
+    if (pathname === '/trending.json') return response({
+      as_of: new Date().toISOString(), window: '1h', window_complete: true,
+      new: [], hot: [{mint, net_sol: 1}], ...hot
+    });
+    if (pathname.startsWith('/tokens/v1/')) return response([pair]);
+    if (pathname === '/tokens/v2/toptrending/5m') {
+      return {...response([{id: mint}]), headers: new Headers({age: '181'})};
+    }
+  });
+  for (const patch of [{window_complete: false}, {as_of: '2020-01-01T00:00:00Z'},
+    {window: '6h'}, {hot: [{mint, net_sol: -5}]}, {as_of: 'bad timestamp'}]) {
+    hot = patch;
+    const token = (await createMarketFeed().fetchMarkets()).tokens[0];
+    assert.equal(token.attention, undefined);
+  }
+});
+
+test('Gecko positions follow the selected pool and never cross networks or refresh on cache hits', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let chosen = pairAddress;
+  const hits = [];
+  intercept(t, ({hostname, pathname}) => {
+    if (hostname === 'api.geckoterminal.com') hits.push(pathname);
+    if (pathname.includes('/solana/trending_pools')) {
+      const id = 'solana_' + mint;
+      const pool = id => ({
+        attributes: {address: pairAddress, base_token_price_usd: '0.002'},
+        relationships: {base_token: {data: {id}}}
+      });
+      return response({
+        included: [{id, attributes: {address: mint, coingecko_coin_id: 'exact-coin'}},
+          {id: 'eth_' + mint, attributes: {address: mint}}],
+        data: [pool('eth_' + mint), pool(id)]
+      });
+    }
+    if (pathname.startsWith('/tokens/v1/')) return response([{...pair, pairAddress: chosen}]);
+  });
+  const first = (await fetchMarkets()).tokens[0];
+  assert.equal(hits.length, 3);
+  assert.equal(first.attention.ranks[0].rank, 2);
+  assert.equal(first.attention.links[0].url, 'https://www.coingecko.com/en/coins/exact-coin');
+  now += 11000;
+  const cached = (await fetchMarkets()).tokens[0];
+  assert.equal(hits.length, 3);
+  assert.deepEqual(cached.attention.ranks, first.attention.ranks);
+  assert.equal(cached.gecko, undefined);
+  chosen = pairAddress + '2';
+  assert.deepEqual((await fetchFastQuotes({watchlist: [first]})).tokens[0].attention.ranks, []);
+  now += 49000;
+  const updated = (await fetchMarkets()).tokens[0];
+  assert.deepEqual(updated.attention.ranks, []);
+  assert.equal(hits.length, 6);
+  for (const chain of ['eth', 'base', 'bsc', 'solana']) {
+    assert.ok(hits.some(path => path.includes('/' + chain + '/trending_pools')));
+  }
+});
+
+test('server throttles are honored while DEX repricing remains available', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  intercept(t, ({hostname, pathname}) => {
+    if (hostname === 'api.jup.ag') {
+      calls++;
+      return {ok: false, status: 429, headers: new Headers({'retry-after': '60'})};
+    }
+    if (pathname.startsWith('/tokens/v1/')) return response([pair]);
+  });
+  const options = {watchlist: [{chain: 'solana', address: mint}], checkPrices: true};
+  assert.ok((await fetchMarkets(options)).warnings.includes('Jupiter coverage is limited.'));
+  assert.equal(calls, 3);
+  now += 30000;
+  assert.equal((await fetchFastQuotes(options)).tokens[0].price, 0.002);
+  assert.equal(calls, 3);
+  now += 30000;
+  await fetchFastQuotes(options);
+  assert.equal(calls, 4);
+});
+
+test('only recent exact DEX ads flag a promotion and priority checks do not renew it', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const old = mint.toLowerCase();
+  intercept(t, ({pathname}) => {
+    if (pathname === '/ads/latest/v1') return response([
+      {chainId: 'solana', tokenAddress: mint, date: new Date(now - 5000).toISOString(), impressions: 10000},
+      {chainId: 'solana', tokenAddress: old, date: new Date(now - 86400000).toISOString()},
+      {chainId: 'solana', tokenAddress: old, date: new Date(now + 10000).toISOString()},
+      {chainId: 'solana', tokenAddress: old}
+    ]);
+    if (pathname.startsWith('/tokens/v1/')) return response([pair, {...pair, baseToken: {address: old}}]);
+  });
+  const options = {watchlist: [{chain: 'solana', address: old}]};
+  const {tokens} = await fetchMarkets(options);
+  const ad = tokens.find(t => t.address === mint);
+  assert.equal(ad.boosted, true);
+  assert.equal(ad.attention, undefined);
+  assert.equal(tokens.find(t => t.address === old).boosted, null);
+  now += 20000;
+  assert.equal((await fetchFastQuotes({watchlist: [ad]})).tokens[0].boosted, true);
+  now += 161000;
+  assert.equal((await fetchFastQuotes({watchlist: [ad]})).tokens[0].boosted, null);
+});
+
+test('a cold collector can compare the last persisted rank without inheriting prices', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  intercept(t, ({pathname}) => {
+    if (pathname === '/tokens/v2/toptrending/5m') return response([{id: mint}]);
+    if (pathname.startsWith('/tokens/v1/')) return response([pair]);
+  });
+  const previous = [{id: 'solana:' + mint, price: 1234, attention: {
+    ranks: [{source: 'Jupiter', window: '5m', rank: 74, at: now - 195000}]
+  }}];
+  const {tokens: [token]} = await fetchMarkets({previous});
+  assert.equal(token.price, 0.002);
+  assert.equal(token.attention.ranks[0].previousRank, 74);
+  assert.equal(token.attention.ranks[0].rank, 1);
+});
+
+test('three discovery lists and one audit batch leave capacity for a Jupiter priority check', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const additional = 'A'.repeat(43);
+  const seen = [];
+  intercept(t, ({hostname, pathname}) => {
+    if (hostname === 'api.jup.ag') seen.push(pathname);
+    if (pathname === '/tokens/v2/toptraded/5m') return response([{id: additional, usdPrice: 33}]);
+    if (pathname.startsWith('/tokens/v1/')) return response([
+      pair, {...pair, baseToken: {address: additional}, priceUsd: '0.001'}
+    ]);
+    if (pathname === '/price/v3') return response({[mint]:{blockId:99,usdPrice:0.002}});
+  });
+  const options = {watchlist:[{chain:'solana',address:mint}]};
+  const first = await fetchMarkets(options);
+  assert.equal(first.tokens.length, 2);
+  assert.deepEqual(seen, ['/tokens/v2/toptrending/5m','/tokens/v2/recent',
+    '/tokens/v2/toptraded/5m','/tokens/v2/search']);
+  const rapid = await fetchFastQuotes({...options, checkPrices:true});
+  assert.equal(rapid.tokens[0].reference.price, 0.002);
+  assert.equal(seen[4], '/price/v3');
+  assert.deepEqual(rapid.warnings, []);
+  now += 60000;
+  const next = await fetchMarkets(options);
+  assert.equal(next.tokens.length, 2);
+  assert.ok(seen.includes('/tokens/v2/toporganicscore/5m'));
+  const retained = next.tokens.find(t => t.address === additional);
+  assert.equal(retained.price, 0.001);
+  assert.equal(retained.jupiter, undefined);
+  assert.equal(retained.reference, undefined);
 });

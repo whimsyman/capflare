@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chartWindow, priceDrawing, renderChart } from '../web/chart.js'
+import { chartWindow, closeAverage, priceDrawing, renderChart } from '../web/chart.js'
 import { displaySeries, candleSeries } from '../web/plots.js'
 import { copyViewport, createSpotlight, leaders } from '../web/spotlight.js'
 
@@ -35,6 +35,39 @@ test('zoom and pan use elapsed time and recompute bounds from the visible quotes
   assert.equal(early.x(early.start), early.pad)
   assert.equal(chartWindow(series, noBars, 'line', 100, -minute).zoom, 5)
   assert.equal(series.points.length, 20)
+})
+
+test('a panned viewport remains at the selected time while the live edge moves', () => {
+  const series = line(Array.from({ length: 30 }, (_, i) => i + 1))
+  const next = { ...series, end: now + minute, points: [...series.points.slice(1), { time: now + minute, value: 31 }] }
+  const view = chartWindow(series, noBars, 'line', 2, 8 * minute)
+  const later = chartWindow(next, noBars, 'line', 2, 8 * minute, view.end)
+  assert.deepEqual(later.points, view.points)
+  assert.equal(later.end, view.end)
+  assert.equal(chartWindow(next, noBars, 'line', 2).end, now + minute)
+})
+
+function completed(count = 24) {
+  return candleSeries(market, 1, history(Array.from({ length: count }, (_, i) => ({
+    time: at(count - i), open: i + .5, high: i + 2, low: i + .25, price: i + 1, volume: 40 + i,
+  }))))
+}
+
+test('EMA uses completed closes, restarts after a missing candle and retains its seed on zoom', () => {
+  const bars = completed(22)
+  bars.points.splice(10, 1)
+  const averages = closeAverage(bars)
+  assert.deepEqual(averages.map(a => a.value), [5, 6, 16, 17, 18])
+  assert.deepEqual(averages.map(a => a.breakBefore), [true, false, true, false, false])
+  const series = line(Array.from({ length: 24 }, (_, i) => i))
+  const full = chartWindow(series, bars, 'candles', 1, 0, 0, true)
+  const zoom = chartWindow(series, bars, 'candles', 4, 0, 0, true)
+  assert.deepEqual(zoom.overlay, full.overlay.slice(-3))
+  const { drawing } = priceDrawing(full, 'ema')
+  assert.match(drawing, /class="ema-line" d="M[^"]+ M/)
+  assert.doesNotMatch(drawing, /NaN|Infinity/)
+  assert.equal(chartWindow(series, completed(9), 'line').canAverage, false)
+  assert.equal(chartWindow(series, { ...bars, hideVolume: true }, 'line').canAverage, false)
 })
 
 test('sparse zoom falls back to actual observations, with dashed gaps and no filled area', () => {
@@ -145,6 +178,41 @@ function surface() {
     graph, output,
   }
 }
+
+test('narrow-screen touch stays visible after a tap and the chart restores keyboard control', () => {
+  const el = surface(), bars = completed(60)
+  el.dataset.style = 'candles'
+  el.dataset.ema = 'on'
+  el.graph.getBoundingClientRect = () => ({ left: 15, width: 198, height: 215 })
+  el.graph.focus = () => { el.ownerDocument.activeElement = el.graph }
+  renderChart(el, { series: line([1, 2]), bars, hours: 1, metric: 'price', id: 12, tag: 'Sampled now' })
+  assert.match(el.innerHTML, /EMA 9 · 1m/)
+  assert.match(el.innerHTML, /Last close/)
+  assert.doesNotMatch(el.innerHTML, /Sampled now/)
+  el.graph.onpointerdown({ pointerType: 'touch', clientX: 212 })
+  el.graph.onpointerup({ pointerType: 'touch' })
+  el.graph.onpointerleave()
+  assert.equal(el.output.hidden, false)
+  assert.match(el.output.textContent, /GeckoTerminal[\s\S]*C \$60 · Vol \$99[\s\S]*EMA 9  \$56/)
+  assert.equal(el.output.style.left, '48px')
+  el.graph.onkeydown({ key: 'Escape', preventDefault() {} })
+  assert.equal(el.output.hidden, true)
+  el.graph.onkeydown({ key: 'Home', preventDefault() {} })
+  assert.equal(el.output.style.left, '0px')
+  assert.doesNotMatch(el.output.textContent, /EMA/)
+  el.graph.onpointercancel()
+  assert.equal(el.graph.dataset.inspectedTime, undefined)
+})
+
+test('on a delayed candle feed, the clock reports the actual history window', () => {
+  const el = surface(), bars = completed()
+  el.dataset.style = 'candles'
+  bars.points.splice(-5)
+  renderChart(el, { series: line([1, 2]), bars, hours: 1, metric: 'price', id: 12, tag: 'Sampled now', cachedHistory: true })
+  assert.match(el.innerHTML, /Delayed · /)
+  assert.match(el.innerHTML, /Cached history/)
+  assert.doesNotMatch(el.innerHTML, /Sampled now/)
+})
 
 test('waiting, disputed, and missing history views never show an invented trace or price scale', () => {
   for (const [loading, conflict, message] of [[true, false, /Loading/], [false, true, /Quotes disagree/],
@@ -305,4 +373,22 @@ test('rolling returns require a complete period as of the provider timestamp', (
   assert.equal(leaders([recent]).some(p => p.label === 'Rising · 1h'), false)
   assert.equal(leaders([recent], true)[0].label, 'Price · USD')
   assert.doesNotMatch(leaders([recent], true)[0].display, /%/)
+})
+
+test('plotted change follows the zoomed line and the first visible candle open', () => {
+  const el = surface()
+  const series = line([4, 5, 6, 10, 12, 11, 10, 9])
+  series.basis = {change: 44, sinceFirstClose: true, time: at(6)}
+  el.dataset.zoom = '2'
+  renderChart(el, {series, bars: noBars, hours: 1, metric: 'price', id: 55})
+  assert.match(el.innerHTML, /visible-change">-25%/)
+  assert.doesNotMatch(el.innerHTML, /since first close/)
+  assert.equal(el.dataset.trend, 'fall')
+  el.dataset.style = 'candles'
+  el.dataset.zoom = '1'
+  const bars = completed(3)
+  Object.assign(bars.points[0], {open: 6,high: 6})
+  renderChart(el, {series,bars,hours: 1, metric: 'price', id: 56})
+  assert.match(el.innerHTML, /visible-change">-50%/)
+  assert.equal(el.dataset.trend, 'fall')
 })

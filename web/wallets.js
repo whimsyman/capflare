@@ -7,6 +7,9 @@ const DAY = 24 * HOUR;
 const classes = new Set(['winner', 'net_loser', 'bot', 'supply_seller', 'new', 'none']);
 const valid = value => typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
 const numeric = n => Number.isFinite(n) ? n : null;
+const nonnegative = n => Number.isFinite(n) && n >= 0 ? n : null;
+const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+const source = value => ['live', 'fill'].includes(value) ? value : null;
 function timestamp(value) {
   if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) value = Number(value);
   if (typeof value === 'number') return numeric(value < 1e12 ? value * 1000 : value);
@@ -25,10 +28,11 @@ async function read(path, signal) {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    const seconds = Number(response.headers.get('retry-after')) || body?.retry_after_s || 0;
+    const retry = response.headers?.get('retry-after');
+    const seconds = Number(retry) || (Date.parse(retry) - Date.now()) / 1000 || Number(body?.retry_after_s) || 0;
     const wait = Math.max(seconds * 1000, Number(body?.retryAfterMs) || 0,
       response.status === 402 ? DAY : response.status === 429 ? 5 * MIN : MIN);
-    throw Object.assign(new Error('pumpdata.fun HTTP ' + response.status), { wait });
+    throw Object.assign(new Error('pumpdata.fun HTTP ' + response.status), { wait, status: response.status });
   }
   return response.json();
 }
@@ -68,20 +72,192 @@ function trade(row, solUsd, solUsdAt) {
   };
 }
 
-/** Individual read, including recent trades returned by the wallet page.
- * netSol = lifetime SOL received minus spent, excluding unsold inventory.
- * The provider's class is a historical rule, not a signal to copy a trader.
- */
-export async function fetchWallet(address, { signal } = {}) {
-  if (!valid(address)) throw new Error('Enter a Solana wallet address.');
-  const data = await read('/wallet/' + address + '.json', signal);
+function walletPage(address, data) {
   if (data?.address !== address || !data.wallet) throw new Error('No wallet record available.');
   const profile = record(address, data.wallet, Date.now());
   const rows = data.last_trades?.trades;
-  const trades = Array.isArray(rows) ? rows.map(row => trade({ ...row, wallet: address }))
+  const trades = Array.isArray(rows) ? rows.filter(row => row?.wallet == null || row.wallet === address)
+    .map(row => trade({ ...row, wallet: address }))
     .filter(Boolean).sort(newest).map(t => ({ ...t, classification: profile.classification, netSol: profile.netSol })) : [];
   const historyTime = timestamp(data.last_trades?.as_of);
   return { ...profile, trades, historyAt: historyTime ?? Date.now(), historyReported: historyTime !== null };
+}
+
+function observation(value) {
+  const time = timestamp(value);
+  return time > 0 && time <= Date.now() ? time : null;
+}
+
+// Both account endpoints return one aggregate per mint, up to 100. A
+// malformed or duplicated row must not silently turn into another holding.
+function perMint(rows, project) {
+  const byMint = new Map();
+  for (const row of rows.slice(0, 100)) {
+    if (valid(row?.mint) && !byMint.has(row.mint)) byMint.set(row.mint, project(row));
+  }
+  return [...byMint.values()];
+}
+
+// The nightly record uses the provider's average cost, including zero cost
+// for tokens received without a recorded purchase. Totals may include many
+// more mints than the displayed list. Never recompute totals from a page.
+function profitReport(address, data) {
+  const at = observation(data?.data_as_of);
+  const totals = data?.totals;
+  if (data?.wallet !== address || data.window !== 'all' || !at ||
+      !totals || !Array.isArray(data.coins)) return null;
+  const coins = perMint(data.coins, row => {
+    const tokensHeld = nonnegative(row.tokens_held);
+    const valueSol = nonnegative(row.value_sol);
+    // On an unpriced open holding the API can repeat net cash in pnl_sol.
+    const priced = tokensHeld === 0 || (valueSol !== null && nonnegative(row.price_sol) > 0);
+    return {
+      mint: row.mint, spentSol: nonnegative(row.put_in), receivedSol: nonnegative(row.took_out),
+      tokensHeld, priceSol: nonnegative(row.price_sol), valueSol, costSol: nonnegative(row.cost_sol),
+      realizedSol: numeric(row.realized_sol), unrealizedSol: priced ? numeric(row.unrealized_sol) : null,
+      netSol: numeric(row.net_sol), pnlSol: priced ? numeric(row.pnl_sol) : null,
+      trades: count(row.trades), firstTrade: observation(row.first_trade),
+      lastTrade: observation(row.last_trade), priceSource: source(row.price_source)
+    };
+  });
+  const omitted = count(data.omitted), unpriced = count(totals.unpriced);
+  return {
+    at, omitted, unpriced, valuedCoins: count(totals.valued_coins),
+    partial: totals.totals_source === 'partial' || omitted !== 0 || unpriced !== 0 ||
+      coins.length !== data.coins.length || coins.some(c => c.pnlSol === null),
+    realizedSol: numeric(totals.realized_sol), unrealizedSol: numeric(totals.unrealized_sol),
+    valueSol: nonnegative(totals.value_sol), netSol: numeric(totals.net_sol), pnlSol: numeric(totals.pnl_sol),
+    spentSol: nonnegative(totals.put_in), receivedSol: nonnegative(totals.took_out), coins
+  };
+}
+
+// Live token-account balances and nightly holdings have different clocks.
+// In particular, the positions response can include yesterday's cost for a
+// quantity the address has since sold. Do not use those P&L fields.
+function holdings(address, data) {
+  const at = observation(data?.as_of);
+  if (data?.wallet !== address || !at || !Array.isArray(data.mints)) return null;
+  const mints = perMint(data.mints, row => ({
+    mint: row.mint, tokens: nonnegative(row.tokens),
+    decimals: row.decimals <= 18 ? count(row.decimals) : null,
+    frozen: typeof row.frozen === 'boolean' ? row.frozen : null,
+    priceSol: nonnegative(row.price_sol), priceUsd: nonnegative(row.price_usd),
+    valueSol: nonnegative(row.value_sol), valueUsd: nonnegative(row.value_usd),
+    lastTrade: observation(row.last_trade), priceSource: source(row.source)
+  }));
+  const omitted = count(data.omitted);
+  return {
+    at, count: count(data.count), omitted, totalSol: nonnegative(data.total_sol),
+    totalUsd: nonnegative(data.total_usd), solUsd: nonnegative(data.sol_usd),
+    partial: omitted !== 0 || mints.length !== data.count || mints.length !== data.mints.length ||
+      mints.some(m => m.valueSol === null || m.valueUsd === null), mints
+  };
+}
+
+const rawUnits = n => typeof n === 'string' && /^\d{1,20}$/.test(n) ? n : null;
+function recentActivity(addresses, data, start) {
+  const at = observation(data?.as_of);
+  if (!at || !Array.isArray(data?.wallets) || data.wallets.length !== addresses.length ||
+      !addresses.every(a => data.wallets.includes(a)) || !Array.isArray(data.trades)) return null;
+  const since = Math.max(start, timestamp(data.since) || 0, timestamp(data.kept_since) || 0);
+  if (since > at) return null;
+  const trades = [];
+  for (const row of data.trades.slice(0, 2000)) {
+    if (!addresses.includes(row?.wallet)) continue;
+    const t = trade(row);
+    if (!t || t.time < since || t.time > at) continue;
+    const solRaw = rawUnits(row.sol_raw);
+    const amount = Number(solRaw) / 1e9;
+    if (amount > 0 && (t.sol === null || Math.abs(amount - t.sol) < Math.max(0.000001, t.sol * .001))) {
+      t.sol = amount;
+    }
+    const signature = row.signature ?? row.tx_hash;
+    trades.push({...t, index: count(row.idx), pool: valid(row.pool) ? row.pool : null,
+      signature: typeof signature === 'string' && /^[1-9A-HJ-NP-Za-km-z]{85,88}$/.test(signature) ? signature : null,
+      solRaw, tokensRaw: rawUnits(row.tokens_raw)});
+  }
+  const next = timestamp(data.next_since);
+  return {
+    at, since, nextSince: next >= since && next <= at + 1000 ? next : null,
+    partial: data.more !== false || since > start || data.trades.length !== trades.length ||
+      (data.count != null && data.count !== trades.length), trades: trades.sort(newest)
+  };
+}
+
+const tradePath = (addresses, start) => '/trades/since.json?wallets=' + addresses.join(',') +
+  '&since=' + Math.floor(start / 1000) + '&limit=2000';
+
+// Public wallet activity is sampled to the second. The caller decides
+// whether to overlap adjacent windows to account for later arrivals.
+export async function readTradeWindow(addresses, sinceMs, signal) {
+  signal?.throwIfAborted();
+  const now = Date.now();
+  if (!Number.isSafeInteger(sinceMs) || sinceMs < 0 || sinceMs > now) throw new Error('Invalid start time.');
+  const ids = unique(Array.isArray(addresses) ? addresses.filter(valid) : []);
+  if (ids.length > 50) throw new Error('Select up to 50 wallets.');
+  if (!ids.length) return {trades: [], at: null, partial: false, nextSince: null};
+  const start = Math.floor(Math.max(now - 3 * HOUR, sinceMs) / 1000) * 1000;
+  const data = await read(tradePath(ids, start), signal);
+  signal?.throwIfAborted();
+  const result = recentActivity(ids, data, start);
+  if (!result) throw new Error('Invalid wallet activity response.');
+  result.partial ||= start > sinceMs;
+  result.trades = result.trades.filter(t => t.time >= sinceMs);
+  return result;
+}
+
+// Only explicit inspections use these endpoints. Keep a bounded in-memory
+// cache, outside the regular tracker, and respect per-address retry delays.
+const detailsCache = new Map();
+async function optional(address, type, path, ttl, parse, signal) {
+  const key = address + ':' + type;
+  const cached = detailsCache.get(key);
+  if (cached && cached.until > Date.now()) return cached.value;
+  let value = null;
+  try {
+    const data = await read(path, signal);
+    signal?.throwIfAborted();
+    value = parse(address, data);
+    if (!value) ttl = 15_000;
+    if (type === 'positions' && value?.count === 0) ttl = 30_000;
+  } catch (error) {
+    signal?.throwIfAborted();
+    ttl = error.wait || 15_000;
+  }
+  detailsCache.delete(key);
+  detailsCache.set(key, {value, until: Date.now() + ttl});
+  while (detailsCache.size > 60) detailsCache.delete(detailsCache.keys().next().value);
+  return value;
+}
+
+/** Individual wallet page. netSol is SOL received minus spent, excluding
+ * unsold inventory. Pass details:true on demand for per-coin P&L, actual
+ * holdings and the separate three-hour tape. Each can fail independently.
+ */
+export async function fetchWallet(address, { signal, details = false } = {}) {
+  if (!valid(address)) throw new Error('Enter a Solana wallet address.');
+  signal?.throwIfAborted();
+  const path = '/wallet/' + address;
+  if (!details) return walletPage(address, await read(path + '.json', signal));
+  const start = Math.floor((Date.now() - 3 * HOUR) / 1000) * 1000;
+  const [page, pnl, positions, recent] = await Promise.all([
+    optional(address, 'page', path + '.json', 10_000, walletPage, signal),
+    optional(address, 'pnl', path + '/pnl.json', MIN, profitReport, signal),
+    optional(address, 'positions', path + '/positions.json', 5 * MIN, holdings, signal),
+    optional(address, 'recent', tradePath([address], start), 10_000,
+      (id, data) => recentActivity([id], data, start), signal)
+  ]);
+  signal?.throwIfAborted();
+  if (!page && !pnl && !positions && !recent) throw new Error('No wallet record available.');
+  const profile = page || {...record(address, null, null), trades: [], historyAt: null, historyReported: false};
+  const decimals = new Map(positions?.mints.map(m => [m.mint, m.decimals]));
+  return {...profile, pnl, positions, recent: recent && {
+    ...recent, trades: recent.trades.map(t => {
+      const places = decimals.get(t.mint);
+      const tokens = places != null && t.tokensRaw ? Number(t.tokensRaw) / 10 ** places : null;
+      return {...t, tokens, classification: profile.classification, netSol: profile.netSol};
+    })
+  }};
 }
 
 function creatorStats(events) {

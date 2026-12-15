@@ -1,5 +1,5 @@
 /* Price, volume and inspection share one time domain and one plot surface. */
-.large{min-width:0;--series:var(--accent);--chart-height:clamp(182px,23dvh,270px)}
+.large{min-width:0;--series:var(--accent);--average:#ffca7b;--chart-height:clamp(182px,23dvh,270px);font-variant-numeric:tabular-nums}
 .large[data-trend=rise]{--series:var(--up)}
 .large[data-trend=fall]{--series:var(--down)}
 .plot-tools,.plot-mode,.plot-mode button,.zoom,.zoom button,.source{display:flex;align-items:center}
@@ -14,11 +14,18 @@
 .zoom button{font-size:17px;width:28px;height:28px;justify-content:center;border-radius:6px;line-height:1}
 .zoom button:hover:enabled{background:var(--lift)}
 .zoom button:disabled{opacity:.4}
+.zoom button[data-indicator]{width:auto;padding:0 8px;margin-right:3px;border:1px solid var(--line);font-size:11px;font-weight:560;white-space:nowrap}
+.zoom button[data-indicator][aria-pressed=true]{background:#ffca7b11;border-color:#ffca7b57;color:var(--average)}
+.zoom button[data-indicator][aria-pressed=true]::before{content:'';width:10px;height:2px;margin-right:5px;background:currentColor}
+.plot .ema-line{stroke:var(--average)}
 .chart-frame{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:28px}
 .chart-surface{position:relative;min-width:0;height:var(--chart-height);isolation:isolate}
 .plot{position:absolute;inset:0;width:100%;height:100%;color:var(--series);touch-action:pan-y;cursor:crosshair;overflow:visible}
 .large .axis,.y-labels{font:11px/1.3 var(--mono);color:var(--muted)}
-.large .axis{position:absolute;left:0;right:0;top:calc(100% + 6px);display:flex;justify-content:space-between;white-space:nowrap}
+.large .axis{position:absolute;left:0;right:0;top:calc(100% + 6px);white-space:nowrap}
+.large .axis span{position:absolute;transform:translateX(-50%)}
+.large .axis span:first-child{transform:none}
+.large .axis span:last-child{transform:translateX(-100%)}
 .y-labels{position:relative;width:90px}
 .y-labels>*{position:absolute;right:0;transform:translateY(-50%);white-space:nowrap}
 .y-labels b{color:#071020;background:var(--series);border-radius:4px;padding:3px 5px;font-weight:650}
@@ -28,9 +35,12 @@
 .point.latest{width:7px;height:7px;box-shadow:0 0 0 4px color-mix(in srgb,var(--series) 22%,transparent)}
 .cross{top:0;height:100%;border-left:1px dashed #afbdd491}
 .cursor-dot{width:10px;height:10px;border:2px solid white}
-.chart-surface output{font:11.5px/1.6 var(--mono);max-width:min(100%,295px);padding:7px 10px;color:var(--fg);border:1px solid #4a5770;border-radius:7px;background:#1b2435f7;box-shadow:0 6px 20px #02061142;white-space:pre-wrap;overflow-wrap:anywhere}
+.chart-surface output{font:11.5px/1.6 var(--mono);width:max-content;max-width:min(100%,310px);padding:7px 10px;color:var(--fg);border:1px solid #4a5770;border-radius:7px;background:#1b2435f7;box-shadow:0 6px 20px #02061142;white-space:pre-wrap;overflow-wrap:anywhere}
+.chart-surface output::first-line{color:#b6c4dc;font-size:.95em}
 .source{gap:4px 12px;justify-content:space-between;flex-wrap:wrap;line-height:1.5;font-size:11px;color:var(--muted);overflow-wrap:anywhere;min-height:17px}
 .source span:last-child{margin-left:auto}
+.source .history-delay{color:#ffd093}
+.source span:empty{display:none}
 .history-message{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:6px;color:var(--muted);font-size:12px;padding:10px;border-radius:9px;background:#0c121e}
 .history-message .i{color:var(--accent);margin-bottom:4px}
 .history-message strong{font-size:14px;font-weight:560;color:var(--fg)}
@@ -94,6 +104,7 @@ dialog.details{width:min(1150px,95vw);max-width:95vw;max-height:94dvh;padding:0;
 @container (max-width:590px){
   .selectable button{flex-direction:column;justify-content:center;padding:7px 2px}
   .instrument .plot-range{order:2;flex-basis:100%;justify-content:flex-start}
+  .spotlight .plot-tools .zoom{margin-left:0}
 }
 @container (max-width:440px){
   .priceline strong{font-size:21px}
@@ -102,6 +113,14 @@ dialog.details{width:min(1150px,95vw);max-width:95vw;max-height:94dvh;padding:0;
   .plot-mode button,.periods button{padding-inline:7px}
   .plot-mode button .i{display:none}
   .selectable button{font-size:11px}
+}
+@container (max-width:360px){
+  .instrument .zoom:has([data-zoom-by=back]){flex-basis:100%;justify-content:space-between}
+  .large .axis span:nth-child(3){font-size:.95em}
+}
+@container (max-width:270px){
+  .large .axis span:nth-child(3){display:none}
+  .zoom{flex-wrap:wrap}
 }
 @media(max-width:850px){
   .workspace-grid{grid-template-columns:minmax(0,1fr)}
@@ -148,3 +167,5 @@ dialog.details{width:min(1150px,95vw);max-width:95vw;max-height:94dvh;padding:0;
   .y-labels{width:74px}
   .large .axis,.y-labels{font-size:9.5px}
 }
+.plot-range b.visible-change{color:var(--series)}
+@media(max-width:560px){.plot-range{gap:4px 8px;justify-content:flex-start}}

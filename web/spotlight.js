@@ -1,5 +1,6 @@
 import {esc,icon,avatar,price,percent,factor,money,chainName} from './ui.js';
 import {plot} from './plots.js';
+import {ageLabel} from './health.js';
 
 const periods=[[1/12,'m5','5m'],[1,'h1','1h'],[6,'h6','6h'],[24,'h24','24h']];
 const fmtVolume=v=>money(v?.volume?.h1);
@@ -33,10 +34,11 @@ export function leaders(items,watch=false){
   };
   const normal=t=>!['Danger','Extended'].includes(t.stage);
   if(!watch){
+    take('Repeated demand','compass',t=>t.discovery?.score,t=>t.discovery.score+'<small> / 100</small>',t=>t.discovery?.eligible);
     take('Rising · 1h','trend',hourChange,t=>percent(hourChange(t)),t=>normal(t)&&t.volume.h1>=1000&&hourChange(t)>0);
     take('Early score','bolt',t=>t.earlyScore,t=>t.earlyScore+'<small> / 100</small>',t=>normal(t)&&t.eligible);
     take('Volume surge','volume',t=>t.acceleration,t=>factor(t.acceleration),t=>normal(t)&&t.acceleration>1&&t.volume.m5>=500&&t.buys.m5>0&&t.sells.m5>0);
-    take('Top volume · 1h','flame',t=>t.volume.h1,fmtVolume,t=>normal(t)&&t.volume.h1>0);
+    if(picks.length<4)take('Top volume · 1h','flame',t=>t.volume.h1,fmtVolume,t=>normal(t)&&t.volume.h1>0);
   }
   const fillers=[...items].sort((a,b)=>b.volume.h1-a.volume.h1);
   for(const token of fillers){
@@ -105,7 +107,7 @@ export function createSpotlight(root,star){
     root.innerHTML=`<section class="spotlight">
       <div class="spot-head">
         <button data-open="${id}" class="spot-asset" title="${mint.full} · ${esc(t.source||t.dex)}">
-          ${avatar(t)}<span><b dir="auto">${esc(t.symbol)}</b><small class="spot-contract">${mint.short}<span class="spot-venue"> · ${esc(t.dex)}</span></small></span>
+          ${avatar(t)}<span><b dir="auto">${esc(t.symbol)}</b><small class="spot-contract">${mint.short}<span class="spot-venue"> · ${esc(t.dex)}</span><span class="spot-age" data-age="${t.priceAt??t.observedAt}">${ageLabel(Date.now()-(t.priceAt??t.observedAt))}</span></small></span>
         </button>
         ${star(t)}
         <div class="spot-value"><b>${price(t.price)}</b>${percent(changeFor(t,hours,change))}<small>${period}</small></div>
@@ -129,7 +131,7 @@ export function createSpotlight(root,star){
 }
 
 export function copyViewport(old,chart,focused=old.ownerDocument.activeElement){
-  for(const k of ['style','zoom','offset']){
+  for(const k of ['style','zoom','offset','anchor','ema']){
     if(old.dataset[k])chart.dataset[k]=old.dataset[k];
   }
   const previous=old.querySelector('.plot');

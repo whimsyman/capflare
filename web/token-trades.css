@@ -1,0 +1,65 @@
+.token-tape{container:token-tape / inline-size;margin:18px 0;min-width:0;background:#0c121e;border:1px solid var(--line);border-radius:13px;color:var(--fg);font-size:12px}
+.tt-head,.token-tape h3,.tt-filters,.tt-empty,.tt-empty a,.token-tape td button,.tt-more{display:flex;align-items:center;gap:7px}
+.tt-head{justify-content:space-between;flex-wrap:wrap;padding:14px 18px}
+.analysis-body .token-tape h3,.token-tape h3{font-weight:600;font-size:15px;margin:0;letter-spacing:-.25px}
+.token-tape h3 svg,.token-tape td button,.tt-empty a,.tt-more{color:#bdb5ff}
+.token-tape h3 small{font-size:11.5px;color:var(--muted);font-weight:450;letter-spacing:0;margin-left:4px}
+.tt-filters{border-radius:8px;padding:3px;gap:2px;background:var(--panel);border:1px solid var(--line)}
+.tt-filters button{padding:5px 11px;border-radius:5px;font-size:12px;color:var(--muted);font-weight:530;white-space:nowrap}
+.tt-filters span{font-size:11px;margin-left:3px}
+.tt-filters button[aria-pressed=true]{background:#a59bff29;color:#dedaff}
+.tt-filters button:not([aria-pressed=true]):hover{background:var(--lift);color:var(--fg)}
+.tt-scroll{max-height:min(420px,60dvh);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--stroke) transparent}
+.token-tape table{color:#d8e2f5;font-size:12.5px;text-align:left}
+.token-tape thead{position:sticky;top:0;background:#151d2c;color:var(--muted);z-index:1}
+.token-tape th,.token-tape td{padding:0 10px;height:43px}
+.token-tape th{font-size:11.5px;height:32px}
+.token-tape tr>:first-child{padding-left:18px}
+.token-tape tr>:last-child{padding-right:18px}
+.token-tape tbody tr:hover,.token-tape tbody tr:focus-within{background:#a59bff0a}
+.token-tape time,.tt-venue,.tt-usd{color:var(--muted);font-weight:450}
+.tt-venue{max-width:12ch;text-overflow:ellipsis;overflow:hidden}
+.tt-side{font-weight:600}
+.token-tape td button{display:inline-flex;gap:3px;text-align:left;font:12.5px var(--mono);min-height:34px}
+.token-tape td button:hover,.tt-empty a:hover,.tt-more:hover{color:var(--fg)}
+.tt-tag{font-size:10.5px;border-left:1px solid var(--stroke);padding-left:8px;margin-left:8px;color:#bec7db}
+.tt-amount,.tt-usd{text-align:right}
+td.tt-amount{font-weight:560}
+.tt-empty,.tt-source,.tt-more{border-top:1px solid var(--line)}
+.tt-empty{padding:15px 18px;justify-content:space-between;flex-wrap:wrap;color:var(--muted)}
+.tt-empty a{white-space:nowrap}
+.tt-source,.tt-estimate{color:var(--muted);font-size:11.5px;line-height:1.6;padding:12px 18px}
+.tt-source>div{display:flex;flex-wrap:wrap;gap:2px 16px}
+.tt-source span{white-space:nowrap}
+.tt-estimate{margin-top:-12px;padding-top:0}
+.tt-more{justify-content:center;width:100%;padding:10px;font-weight:520;outline-offset:-3px}
+.tt-more[aria-expanded=true] svg{transform:rotate(180deg)}
+@container token-tape (max-width:750px){
+  .token-tape .tt-venue{display:none}
+  .token-tape th,.token-tape td{padding-inline:5px}
+  .token-tape td button,.token-tape td{font-size:12px}
+  .tt-tag{display:block;padding:0 0 7px;margin:-5px 0 0;border:0}
+}
+@container token-tape (max-width:540px){
+  .tt-head{gap:12px}
+  .tt-head,.tt-empty,.tt-source,.tt-estimate{padding-inline:12px}
+  .tt-filters{width:100%}
+  .tt-filters button{flex:1;min-height:34px;padding:4px 6px}
+  .token-tape table,.token-tape tbody{display:block}
+  .token-tape thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  .token-tape tbody tr{display:grid;grid-template-columns:minmax(116px,1fr) 38px minmax(80px,auto);align-items:center;gap:0 5px;padding:2px 12px 8px}
+  .token-tape .tt-scroll tbody td{min-width:0;padding:0;height:auto;font-size:11.5px}
+  .token-tape td:first-child{grid-area:2/1;font-size:11px}
+  .token-tape td:nth-child(2){grid-area:1/2}
+  .token-tape td:nth-child(3){grid-area:1/1}
+  .token-tape td button{font-size:11.5px;min-height:36px}
+  .tt-tag{display:inline;margin:0 0 0 2px}
+  .tt-amount{grid-area:1/3;white-space:normal;overflow-wrap:anywhere}
+  .tt-usd{grid-area:2/3;font-size:11px}
+}
+@container token-tape (max-width:385px){
+  .token-tape tbody tr{position:relative;padding-inline:9px;grid-template-columns:minmax(105px,1fr) 30px minmax(74px,auto)}
+  .token-tape td button{font-size:11px}
+  .token-tape td button svg{display:none}
+  .tt-tag{position:absolute;left:69px;bottom:9px;font-size:10px}
+}

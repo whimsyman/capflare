@@ -1,4 +1,5 @@
 const paths = {
+  compass:'<circle cx="12" cy="12" r="9.5"/><path d="m16.5 7.5-2.9 6.1-6.1 2.9 2.9-6.1z"/>',
   fit:'<path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/>',
   candles:'<path d="M7 2v5m0 9v5M17 3v2m0 8v9"/><rect x="4" y="7" width="6" height="9" rx="1"/><rect x="14" y="5" width="6" height="8" rx="1"/>',
   chart:'<path d="M4 3v17h17M7 14l4-5 4 3 6-8"/>',

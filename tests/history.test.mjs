@@ -385,3 +385,105 @@ test('5m backup groups real one-second token bars with visible currency approxim
   assert.match(bars.source, /token trades/)
   assert.deepEqual([...bars], [{ time: end, open: 50, low: 25, high: 100, price: 100, volume: 7 }])
 })
+
+test('a one-day chart reserves all 288 slots for completed closes, excluding any cached open candle', async t => {
+  const { fetchHistory } = await api(t)
+  const step = 5 * minute
+  const boundary = Math.floor(end / step) * step
+  t.mock.method(Date, 'now', () => boundary + 10_000)
+  const rows = Array.from({ length: 288 }, (_, i) => candle((boundary - (i + 1) * step) / 1000, 1))
+  let server = boundary + 1_000
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(new URL(url).searchParams.get('before_timestamp'), String(boundary / 1000 - 1))
+    return Response.json({ meta: { base: { address } }, data: { attributes: {
+      ohlcv_list: [candle(boundary / 1000, 999), ...rows],
+    } } }, { headers: { date: new Date(server).toUTCString() } })
+  })
+  const day = await fetchHistory(token, { hours: 24 })
+  assert.equal(day.length, 288)
+  assert.equal(day.at(-1).time, boundary)
+  server = boundary - 1000
+  const earlier = await fetchHistory({ ...token, pairAddress: 'B' + pairAddress }, { hours: 24 })
+  assert.equal(earlier.at(-1).time, boundary - step)
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('a rotating swap page preserves earlier complete 5s bars without summing overlaps or crossing pools', async t => {
+  const { fetchHistory } = await api(t)
+  let time = end
+  t.mock.method(Date, 'now', () => time)
+  const pages = [
+    { data: [trade('old', end - 2_000, 1), trade('earlier', end - 21_000, 2), trade('first', end - 181_000, 3)] },
+    { data: [trade('fresh', end + 11_000, 4), trade('old', end - 2_000, 1), trade('partial', end - 12_000, 5)],
+      meta: { next_cursor: 'older' } },
+    { data: [trade('different', end - 1_000, 6)] },
+  ]
+  t.mock.method(globalThis, 'fetch', async () => ok(pages.shift()))
+  const short = market => fetchHistory(market, { hours: 1/12 })
+  assert.deepEqual((await short(token)).map(p => p.price), [3, 2, 1])
+  time += 20_000
+  const next = await short(token)
+  assert.deepEqual(next.map(p => p.price), [3, 2, 1, 4])
+  assert.equal(next.reduce((sum, p) => sum + p.volume, 0), 4 * 3.5)
+  assert.deepEqual((await short({ ...token, pairAddress: 'D' + pairAddress })).map(p => p.price), [6])
+})
+
+test('the chart respects a provider retry time expressed as an HTTP date', async t => {
+  const { fetchHistory } = await api(t)
+  let now = end
+  t.mock.method(Date, 'now', () => now)
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+    status: 429, headers: { 'retry-after': new Date(end + 3 * minute).toUTCString() },
+  }))
+  const attempt = () => fetchHistory(token, { geckoOnly: true })
+  await attempt()
+  now += 2 * minute
+  await attempt()
+  assert.equal(fetch.mock.callCount(), 1)
+  now += minute
+  await attempt()
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('simultaneous hourly and six-hour reads share one request for the same completed candles', async t => {
+  const {fetchHistory} = await api(t)
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ok({
+    meta:{base:{address},pool:{address:pairAddress}},
+    data:{attributes:{ohlcv_list:[candle((end-minute)/1000, 1)]}}
+  }))
+  const [hourly,sixHours] = await Promise.all([1,6].map(hours => fetchHistory(token,{hours})))
+  assert.equal(fetch.mock.callCount(),1)
+  assert.deepEqual([...hourly],[...sixHours])
+  assert.equal(hourly.length,1)
+})
+
+test('a confirmed 24h history only needs a new call when another five-minute bucket closes', async t => {
+  const {fetchHistory} = await api(t)
+  const boundary = Math.floor(end / (5*minute)) * (5*minute)
+  let time = boundary + 5000
+  t.mock.method(Date,'now',()=>time)
+  const fetch = t.mock.method(globalThis,'fetch',async url => {
+    const before=Number(new URL(url).searchParams.get('before_timestamp'))
+    return ok({meta:{base:{address},pool:{address:pairAddress}},
+      data:{attributes:{ohlcv_list:[candle(before+1-300,1)]}}})
+  })
+  const day = () => fetchHistory(token,{hours:24})
+  assert.equal((await day())[0].time,boundary)
+  time=boundary+5*minute-1
+  assert.equal((await day())[0].time,boundary)
+  assert.equal(fetch.mock.callCount(),1)
+  time++
+  assert.equal((await day())[0].time,boundary+5*minute)
+  assert.equal(fetch.mock.callCount(),2)
+})
+
+test('a stale Age header cannot certify the last bucket even when Date looks current', async t => {
+  const {fetchHistory} = await api(t)
+  t.mock.method(Date, 'now', () => end + 5000)
+  t.mock.method(globalThis,'fetch',async () => Response.json({
+    meta:{base:{address},pool:{address:pairAddress}},
+    data:{attributes:{ohlcv_list:[candle((end-minute)/1000,2),candle((end-2*minute)/1000,1)]}}
+  },{headers:{date:new Date(end).toUTCString(),age:'30'}}))
+  const points = await fetchHistory(token)
+  assert.deepEqual(points.map(p=>p.time),[end-minute])
+})

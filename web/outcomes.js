@@ -1,9 +1,9 @@
 import {matches, DAY, HOUR, SIGNAL_GRACE, multiples, quoteTime, updateSignalWindows} from './signals.js';
 import {reliableQuote} from './freshness.js';
 
-export const labelStage = stage => ({Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Early:'Early setup',Building:'Building',Excluded:'Filtered out',Danger:'Danger'}[stage] || 'Momentum');
+export const labelStage = stage => ({Sustained:'Sustained demand',Watch:'Accumulating',Extended:'Overextended',Quiet:'Quiet',Accelerating:'Accelerating',Breakout:'Breakout',Early:'Early setup',Building:'Building',Excluded:'Filtered out',Danger:'Danger'}[stage] || 'Momentum');
 export const earlyStage = t => t.stage==='Watch' || t.stage==='Accelerating';
-export const signalScore = t => t.stage==='Early' ? t.setup?.score ?? t.score : earlyStage(t) ? t.earlyScore : t.score;
+export const signalScore = t => t.stage==='Sustained' ? t.discovery?.score ?? t.score : t.stage==='Early' ? t.setup?.score ?? t.score : earlyStage(t) ? t.earlyScore : t.score;
 export const actionable = t => t.eligible && (earlyStage(t) || t.stage==='Breakout');
 export function priority(t) {
   // Keep warnings searchable, but out of the featured list.
@@ -62,15 +62,17 @@ export function alertState(tokens, settings, filters, saved, prior, cooldowns, n
     if(!hazard && (settings.onlySaved ? !saved(t.id) : !matches(t,filters))) continue;
     const rightStage=settings.mode==='all' || (settings.mode==='early' ? earlyStage(t) : t.stage==='Breakout');
     const setup=settings.mode==='setups' && !hazard;
-    const qualified=setup ? t.setup?.stage==='Early' && t.setup.score>=settings.threshold
+    const discovery=settings.mode==='discovery' && !hazard;
+    const qualified=discovery ? t.discovery?.stage==='Sustained' && t.discovery.eligible && t.discovery.score>=settings.threshold
+      : setup ? t.setup?.stage==='Early' && t.setup.score>=settings.threshold
       : actionable(t) && rightStage && signalScore(t)>=settings.threshold;
     if(!qualified && !hazard) continue;
-    const stage=setup?'Early':t.stage;
+    const stage=discovery?'Sustained':setup?'Early':t.stage;
     const key=t.id+':'+stage;
     active.set(t.id,stage);
     if(prior && settings.enabled && prior.get(t.id)!==stage && now-(cooldowns.get(key)||0)>=HOUR) {
       cooldowns.set(key,now);
-      fresh.push(setup?{...t,stage,reasons:t.setup.reasons}:t);
+      fresh.push(discovery?{...t,stage,reasons:t.discovery.reasons}:setup?{...t,stage,reasons:t.setup.reasons}:t);
     }
   }
   for (const [key,stamp] of cooldowns) if(now-stamp>HOUR) cooldowns.delete(key);

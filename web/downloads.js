@@ -1,6 +1,6 @@
 import {icon} from './ui.js';
 
-const version='3.0.0';
+const version='3.1.0';
 const release=`https://github.com/whimsyman/capflare/releases/download/v${version}/`;
 const builds=[
   ['mac-arm64','Mac · Apple silicon','Capflare-macOS-arm64.dmg'],

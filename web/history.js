@@ -26,9 +26,21 @@ const pump = { limit: 5, requests: [], resume: 0 }
 const meteora = { limit: 10, requests: [], resume: 0 }
 const meteoraPages = new Map()
 const cache = new Map()
+const tradePages = new Map()
+const pending = new Map()
 let pumpQueue = Promise.resolve()
 
-async function request(url, provider, signal) {
+function request(url, provider, signal) {
+  // Range toggles and the short-chart fallback can need the same candles.
+  // Share an in-flight response, but isolate independently cancellable reads.
+  if (signal || provider !== gecko) return read(url, provider, signal)
+  if (!pending.has(url)) {
+    pending.set(url, read(url, provider).finally(() => pending.delete(url)))
+  }
+  return pending.get(url)
+}
+
+async function read(url, provider, signal) {
   signal?.throwIfAborted()
   const now = Date.now()
   provider.requests = provider.requests.filter(t => now - t < minute)
@@ -38,11 +50,20 @@ async function request(url, provider, signal) {
     const timeout = AbortSignal.timeout(provider === pump ? 8000 : 4500)
     const response = await fetch(url, {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     })
-    if (response.ok) return await response.json()
+    if (response.ok) {
+      // A response that crossed a bucket boundary in transit cannot certify
+      // that bucket. The Date header is not always exposed over CORS.
+      const date = Date.parse(response.headers.get('date'))
+      const age = Number(response.headers.get('age'))
+      const cutoff = Math.min(now, Number.isFinite(date) ? date : now,
+        Number.isFinite(age) && age > 0 ? Date.now() - age * 1000 : now)
+      return { data: await response.json(), cutoff }
+    }
     if (response.status === 429 || response.status === 503) {
-      const wait = Number(response.headers.get('retry-after')) * 1000
+      const retry = response.headers.get('retry-after')
+      const wait = Number.isFinite(Number(retry)) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()
       const error = await response.json().catch(() => ({}))
       provider.resume = Date.now() + Math.max(minute, wait || 0, Number(error?.retryAfterMs) || 0)
     }
@@ -115,7 +136,7 @@ function aggregate(rows, intervalMs, start, end) {
 async function swapHistory(token, range, signal) {
   const url = poolUrl(token)
   if (!url) return []
-  const result = await request(url + '/trades', gecko, signal)
+  const { data: result, cutoff: fetched } = await request(url + '/trades', gecko, signal) || {}
   const { chain, pairAddress, address } = token
   const pool = result?.meta?.pool?.address
   if (!Array.isArray(result?.data) || (pool != null && canonical(pool) !== canonical(pairAddress))) return []
@@ -142,11 +163,25 @@ async function swapHistory(token, range, signal) {
   const rows = [...swaps.values()].sort((a, b) => a.time - b.time)
   const step = range === seconds ? 5000 : minute
   // A full page may start partway through a bucket. Exclude that bucket.
-  const cutoff = result.data.length >= 300 ? rows[0].time + 1 : 0
-  const points = aggregate(rows, step, Math.max(cutoff, now - range.limit * range.interval * minute), now)
+  const cutoff = result.data.length >= 300 || result.meta?.next_cursor ? rows[0].time + 1 : 0
+  const start = now - range.limit * range.interval * minute
+  const points = aggregate(rows, step, Math.max(cutoff, start), fetched)
+  // Busy pools rotate through a full trades page within the selected 5m.
+  // Retain only earlier completed buckets from the very same pool and mint.
+  // Never sum overlapping pages or merge buckets from a partial page.
+  if (range === seconds) {
+    for (const [id, page] of tradePages) if (page.expires <= now) tradePages.delete(id)
+    const id = url + ':' + address
+    const previous = tradePages.get(id)
+    if (cutoff && previous) {
+      const boundary = Math.ceil(cutoff / step) * step
+      points.unshift(...previous.bars.filter(p => p.time - step >= start && p.time <= boundary && p.time <= fetched))
+    }
+    if (points.length) tradePages.set(id, { bars: points.slice(), expires: now + 8 * minute })
+  }
   const { time, price } = rows.at(-1)
   return Object.assign(points, { source: 'GeckoTerminal', estimated: false, pairAddress,
-    lastTrade: { time, price }, truncated: cutoff > now - 5 * minute })
+    address, chain, lastTrade: { time, price }, truncated: cutoff > now - 5 * minute })
 }
 
 async function poolHistory(token, range, signal) {
@@ -154,13 +189,19 @@ async function poolHistory(token, range, signal) {
   if (!base) return []
   const { address, pairAddress } = token
   // Specify the token to avoid silently plotting the other side of the pool.
-  const url = `${base}/ohlcv/minute?aggregate=${range.interval}&limit=${range.limit}&currency=usd&token=${address}&include_empty_intervals=true`
-  const result = await request(url, gecko, signal)
+  // Request closed intervals only. Otherwise a cached, still-open candle
+  // displaces the oldest close and can be mistaken for a completed bar.
+  const step = range.interval * minute
+  const before = Math.floor(Date.now() / step) * step / 1000 - 1
+  const url = `${base}/ohlcv/minute?aggregate=${range.interval}&limit=${range.limit}&currency=usd&token=${address}&include_empty_intervals=true&before_timestamp=${before}`
+  const { data: result, cutoff } = await request(url, gecko, signal) || {}
   const sides = [result?.meta?.base?.address, result?.meta?.quote?.address]
   if (!sides.some(side => side && canonical(side) === canonical(address))) return []
   const pool = result.meta.pool?.address
   if (pool != null && canonical(pool) !== canonical(pairAddress)) return []
-  const rows = result.data?.attributes?.ohlcv_list
+  const raw = result.data?.attributes?.ohlcv_list
+  const rows = Array.isArray(raw) ? raw.filter(row => Array.isArray(row) &&
+    row[0] <= before && row[0] * 1000 + step <= cutoff) : []
   const points = closes(rows, 1000, range)
   // The provider can explicitly confirm a minute with no trades. Keep its
   // carried close separate from swaps, OHLC bars, baselines and training.
@@ -186,12 +227,12 @@ async function pumpHistory(address, range, signal) {
     const from = to - limit * step / 1000
     const res = range === seconds ? '1s' : range.interval + 'm'
     const url = `https://pumpdata.fun/candles/${address}.json?res=${res}&from=${from}&to=${to}&limit=${limit}`
-    const result = await request(url, pump, signal)
+    const { data: result, cutoff } = await request(url, pump, signal) || {}
     if (result?.mint !== address || result.quote !== 'SOL' || result.res !== res ||
         !Array.isArray(result.candles)) break
     if (!i) rate = result.sol_usd ?? null
     for (const row of result.candles) {
-      if (Array.isArray(row) && row[0] >= from * 1000 && row[0] < to * 1000) rows.push(row)
+      if (Array.isArray(row) && row[0] >= from * 1000 && row[0] < to * 1000 && row[0] + step <= cutoff) rows.push(row)
     }
     to = from
   }
@@ -203,7 +244,7 @@ async function pumpHistory(address, range, signal) {
     const whole = points.filter(p => p.open != null).map(p => ({ ...p, time: p.time - 1000 }))
     points = aggregate(whole, 5000, to * 1000, (to + limit) * 1000)
   }
-  return Object.assign(points, { source: 'pumpdata.fun (token trades, ≈ USD at current SOL/USD)', estimated: true, solRate: rate })
+  return Object.assign(points, { source: 'pumpdata.fun (token trades, ≈ USD at current SOL/USD)', estimated: true, solRate: rate, address, chain: 'solana' })
 }
 
 async function meteoraHistory({ address, pairAddress }, range, signal) {
@@ -214,7 +255,7 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
   const now = Date.now()
   for (const [key, entry] of meteoraPages) if (entry.expires <= now) meteoraPages.delete(key)
   const url = `https://damm-v2.datapi.meteora.ag/pools/${pairAddress}`
-  const pool = meteoraPages.get(url)?.value ?? await request(url, meteora, signal)
+  const pool = meteoraPages.get(url)?.value ?? (await request(url, meteora, signal))?.data
   if (pool?.address !== pairAddress || pool.token_x?.address !== address) return []
   const quote = pool.token_y
   if (![wrappedSol, usdc].includes(quote?.address) || !Number.isFinite(quote.price) || quote.price <= 0) return []
@@ -237,11 +278,13 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
     const from = to - (meteoraIntraday.limit - 1) * step
     signal?.throwIfAborted()
     const pageUrl = `${url}/ohlcv?timeframe=5m&start_time=${from}&end_time=${to}`
-    const page = meteoraPages.get(pageUrl)?.value ?? await request(pageUrl, meteora, signal)
+    const response = meteoraPages.get(pageUrl)?.value ?? await request(pageUrl, meteora, signal)
+    const page = response?.data
     if (page?.timeframe !== '5m' || !Array.isArray(page.data)) break
-    if (!meteoraPages.has(pageUrl)) meteoraPages.set(pageUrl, { value: page, expires: now + minute })
+    if (!meteoraPages.has(pageUrl)) meteoraPages.set(pageUrl, { value: response, expires: now + minute })
     for (const bar of page.data) {
-      if (!Number.isFinite(bar?.volume) || bar.volume <= 0 || bar.timestamp < from || bar.timestamp > to) continue
+      if (!Number.isFinite(bar?.volume) || bar.volume <= 0 || bar.timestamp < from || bar.timestamp > to ||
+          (bar.timestamp + step) * 1000 > response.cutoff) continue
       rows.push([bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume])
     }
     to = from - step
@@ -249,7 +292,7 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
   const currency = quote.address === wrappedSol ? 'SOL' : 'USDC'
   return Object.assign(closes(rows, 1000, bars, quote.price), {
     source: `Meteora DAMM v2 (≈ USD at current ${currency}/USD)`, estimated: true, pairAddress,
-    solRate: quote.address === wrappedSol ? quote.price : null,
+    solRate: quote.address === wrappedSol ? quote.price : null, address, chain: 'solana',
   })
 }
 
@@ -263,7 +306,8 @@ async function meteoraHistory({ address, pairAddress }, range, signal) {
  * open, high, low, and volume in USD when supplied by the provider.
  * On success the array has .intervalMs, .source (credit this in the UI) and
  * .estimated (true for USD converted at a single reference price). Caller aborts
- * reject. Results stay in memory for 15s to one minute. Reserve calls for
+ * reject. Cache through the next close for current 24h charts, otherwise
+ * up to one minute (15s for five-second charts). Reserve calls for
  * user-requested details. Scanner previews use collected quotes.
  */
 export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false } = {}) {
@@ -309,6 +353,17 @@ export async function fetchHistory(token, { signal, hours = 6, geckoOnly = false
   }
   signal?.throwIfAborted()
   if (!points.length && !points.lastTrade) return []
-  cache.set(key, { points, expires: now + (range === seconds ? 15_000 : minute) })
+  let expires = now + (range === seconds ? 15_000 : minute)
+  if (range === day && points.source === 'GeckoTerminal' && points.pairAddress === token.pairAddress) {
+    // A confirmed final five-minute bucket cannot be followed by another
+    // completed bucket before the next boundary. Retry incomplete series
+    // and approximate currency conversions on the shorter schedule.
+    const step = day.interval * minute
+    const boundary = Math.floor(now / step) * step
+    if (points.at(-1)?.time === boundary || points.idle?.at(-1)?.time === boundary) {
+      expires = boundary + step
+    }
+  }
+  cache.set(key, { points, expires })
   return points
 }

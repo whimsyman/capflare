@@ -5,6 +5,10 @@ import {nameKey,matchesChoice} from './contracts.js';
 import {matches, groups, scannerDefaults, SIGNAL_GRACE} from './signals.js';
 import {createMonitor} from './monitor.js';
 import {fetchWallet} from './wallets.js';
+import {parseTokenId,solanaAddress} from './listings.js';
+import {tokenTape} from './token-trades.js';
+import {fetchFollowedTrades} from './followed-trades.js';
+import {createMoveTracker,createTradePoll,notificationText,deliverNotification,inboxHTML} from './notifications.js';
 
 import {renderWallets,inspectWallet} from './wallet-ui.js';
 import {detectBuild,downloadOptions} from './downloads.js';
@@ -15,6 +19,8 @@ import {icon,esc,chainName,network,avatar,fmt,money,price,factor,pct,percent,age
 import {createLevels} from './levels.js';
 import {setupPage,setupDetail,matchesSetupFilters} from './setup-ui.js';
 import {plot} from './plots.js';
+import {discoverPage,discoveryDetail,discoveryList} from './discover-ui.js';
+import {feedHealth,ageLabel} from './health.js';
 import {createSpotlight,copyViewport} from './spotlight.js';
 import {rememberFocus,refreshView,revealTab} from './view.js';
 
@@ -33,7 +39,17 @@ function store(key, data) {
 }
 let toastTimeout;
 function toast(message) {
-  const el = $('#toast');
+  let el = $('#toast');
+  if(dialog.open){
+    el=dialog.querySelector('.dialog-toast');
+    if(!el){
+      el=document.createElement('div');
+      el.className='dialog-toast';
+      el.setAttribute('role','status');
+      dialog.append(el);
+    }
+  }
+  for(const old of $$('#toast.show,.dialog-toast.show'))old.classList.remove('show');
   el.textContent = message;
   el.classList.add('show');
   clearTimeout(toastTimeout);
@@ -45,10 +61,17 @@ const monitor=createMonitor({get,store});
 const spotlight=createSpotlight($('#leaders'),star);
 const recents=[];
 let following=get('following',[]);
-let alerts={enabled:false,threshold:55,onlySaved:false,mode:'all',events:[],unread:0,danger:true,...get('alerts',{})};
-let fastLoading=false, nextFast=0, detailMetric='price',detailScore='early';
+const originalAlerts=get('alerts',{});
+let alerts={enabled:false,threshold:55,onlySaved:false,mode:'break',events:[],unread:0,danger:true,
+  trades:false,minSol:0,tradeSide:'both',moves:false,movePct:5,moveSide:'both',
+  native:!!originalAlerts.enabled && globalThis.Notification?.permission==='granted',...originalAlerts};
+let moves=createMoveTracker();
+const tradePoll=createTradePoll(fetchFollowedTrades,events=>publish(events));
+let pendingWallet='', tape={side:'all',expanded:false},lookupRequest=0;
+let fastLoading=false, nextFast=0, nextChart=0, detailMetric='price',detailScore='early';
 let setupLog=get('setup-log',[]);
 const setupFilters={tab:'candidates',order:'evidence'};
+let discoverTab='markets';
 let logPage='lab', logOrder='start', logDesc=true;
 const logSorters={start:e=>e.start,score:e=>e.score,entry:e=>e.entryCap,peak:e=>e.peak/e.price,low:e=>e.low/e.price,latest:e=>e.current/e.price,final:e=>e.final?e.current/e.price:null};
 
@@ -70,8 +93,9 @@ let filters = {...scannerDefaults(phantomOnly),...storedFilters};
 let tokens = [], meta = {}, page = 'scanner', group='all', sort='priority', desc=true, limit=30;
 let lastScan = 0, nextScan = 0, loading = false, failure = '', modal='', detailID='', detailHours=6;
 let currentResults = [], lastStart = 0, lastScores = null, notified = new Map();
-const levels=createLevels({show,close:()=>dialog.close(),toast,openToken:id=>details(id),get,store});
-const titles = {setups:'Early setups',wallets:'Wallet radar',scanner:'Market scanner',watchlist:'Watchlist',signals:'Signal log'};
+const levels=createLevels({show,close:()=>dialog.close(),toast,openToken:openTradeToken,get,store,
+  onTrigger:(rows,native)=>publish(rows.map(r=>({...r,kind:'target'})),native)});
+const titles = {discover:'Discover',setups:'Early setups',wallets:'Wallet radar',scanner:'Market scanner',watchlist:'Watchlist',signals:'Signal log'};
 
 for (const i of $$('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
 if (isDesktop) $('#desktop').remove();
@@ -82,7 +106,7 @@ else $('#desktop').onclick=async()=>{
 document.addEventListener('error',e=>{if(e.target.tagName==='IMG') e.target.remove();},true);
 
 function showStatus() {
-  const offline = failure || (lastScan && (Date.now()-lastScan>120_000 || !tokens.some(t=>isFreshQuote(t))));
+  const offline = navigator.onLine===false || failure || (lastScan && (Date.now()-lastScan>120_000 || !tokens.some(t=>isFreshQuote(t))));
   const status = $('#status');
   status.className = 'status '+(offline?'stale':lastScan?'live':'');
   status.textContent = offline ? (lastScan?'Stale':'Offline') : lastScan?'Live':'Scanning';
@@ -93,12 +117,55 @@ function showStatus() {
   $('#refresh').disabled = loading || Date.now()-lastStart<10_000;
   const rapid=$('#rapid');
   if(rapid){
-    rapid.hidden=!['scanner','watchlist','setups'].includes(page);
-    rapid.textContent=monitor.fastFailed?'Retrying fast scan':'10s priority';
+    rapid.hidden=!['scanner','discover','watchlist','setups'].includes(page);
+    const focused=focusedQuote();
+    const chartOn=focused?.source==='DEX Screener'&&!!focused.pairAddress;
+    rapid.textContent=monitor.fastFailed?'Retrying fast scan':chartOn?monitor.focusFailed?'Chart delayed':'5s chart':'10s priority';
     rapid.title=monitor.lastFast?'Checked '+monitor.fastCount+' priority quotes at '+new Date(monitor.lastFast).toLocaleTimeString()+'. Providers may cache prices.':'Priority tokens are requested every 10 seconds.';
-    rapid.classList.toggle('delayed',monitor.fastFailed);
+    if(chartOn)rapid.title='Active DEX chart checked about every five seconds. '+rapid.title;
+    rapid.classList.toggle('delayed',monitor.fastFailed||!!chartOn&&monitor.focusFailed);
+  }
+  for(const el of $$('[data-age]')){
+    const age=Date.now()-Number(el.dataset.age);
+    el.textContent=ageLabel(age);
+    el.classList.toggle('warn',age>=90_000);
   }
   $('#alerts').classList.toggle('unread',alerts.unread>0);
+  $('#alerts').setAttribute('aria-label',alerts.unread?'Notifications · '+alerts.unread+' unread':'Notifications');
+  const check=$('#trade-status');
+  if(check)check.textContent=tradePoll.status.failed?'Wallet feed delayed. Retrying automatically.':
+    tradePoll.status.partial?'Delayed or partial feed. Some trades may be missing.':
+    tradePoll.status.checked?'Checked '+new Date(tradePoll.status.checked).toLocaleTimeString():'';
+
+}
+function openEvent(event){
+  if(event.kind==='trade')goWallet(event.wallet,parseTokenId(event.id)?.address);
+  else openTradeToken(event.id);
+}
+function publish(events,native=alerts.native){
+  if(!events.length)return;
+  const id=e=>e.key??[e.kind,e.id,e.stage,e.direction,e.target,e.createdAt??e.time].join('|');
+  const inbox=get('alerts',alerts);
+  if(!Array.isArray(inbox.events))inbox.events=[];
+  const seen=new Set(inbox.events.map(id));
+  const fresh=events.filter(e=>!seen.has(id(e)));
+  if(!fresh.length)return;
+  alerts.events=[...fresh,...inbox.events].sort((a,b)=>b.time-a.time).slice(0,50);
+  const reading=modal==='alerts' && $('#nt-events')?.hidden===false;
+  alerts.unread=reading?0:Math.min(50,(Number(inbox.unread)||0)+fresh.length);
+  store('alerts',alerts);
+  if(modal==='alerts' && $('#nt-events')){
+    $('#nt-events').innerHTML=inboxHTML(alerts.events);
+    $('#nt-count').textContent=alerts.events.length;
+  }
+  const first=fresh[0];
+  const body=notificationText(first)+(fresh.length>1?' · +'+(fresh.length-1)+' more':'');
+  const kind=first.kind||'signal';
+  const title=({trade:'Wallet trade',move:'Watchlist move',target:'Price target',signal:'Market signal'})[kind];
+  toast(body);
+  if(native)deliverNotification(title,body,kind+':'+first.id,()=>fresh.length>1?alertDialog(alerts.mode,'inbox'):openEvent(first))
+    .then(ok=>{if(!ok && $('#nt-permission'))$('#nt-permission').textContent='System delivery failed. Alerts are saved in Activity.';});
+  showStatus();
 }
 function processAlerts() {
   const now=Date.now();
@@ -108,17 +175,7 @@ function processAlerts() {
   lastScores=active;
   if(!fresh.length) return;
   const events=fresh.map(t=>eventLog(t,now));
-  alerts.events=[...events,...alerts.events].slice(0,50);
-  alerts.unread+=events.length;
-  store('alerts',alerts);
-  const text=fresh.slice(0,3).map(t=>t.symbol+' '+t.address.slice(0,6)+'… · '+labelStage(t.stage)).join(', ')+(fresh.length>3?' + more':'');
-  toast(text);
-  if('Notification' in window && Notification.permission==='granted') {
-    try {
-      const n=new Notification('Capflare · Market alert',{body:text,icon:'./icon.svg'});
-      n.onclick=()=>{window.focus();details(fresh[0].id);n.close();};
-    } catch {}
-  }
+  publish(events);
   if(alerts.discord && window.capflareDiscord) {
     window.capflareDiscord.send(events).then(ok=>{if(!ok)toast('Discord delivery unavailable or rate limited.');})
       .catch(()=>toast('Discord delivery failed.'));
@@ -127,6 +184,7 @@ function processAlerts() {
 function record(rows= tokens){
   const at=Date.now();
   levels.observe(tokens,at);
+  if(alerts.moves)publish(moves(rows,watches,alerts,at));
   const reliable=rows.filter(t=>reliableQuote(t,at));
   setupLog=followSignals(setupLog,reliable,at,300,'setups');
   store('setup-log',setupLog);
@@ -145,7 +203,7 @@ function redraw(rapid=false) {
   for(const quote of currentBenchmarks(monitor.report,now))expiresAt=Math.min(expiresAt,quote.time+600_000);
   const directoryExpiry=monitor.report?.phantom?.at+45*60_000;
   if(directoryExpiry>=now)expiresAt=Math.min(expiresAt,directoryExpiry);
-  if(!rapid || ['scanner','watchlist','setups'].includes(page)) render(rapid);
+  if(!rapid || ['scanner','discover','watchlist','setups'].includes(page)) render(rapid);
   if(modal==='details') details(detailID,true);
   if(modal==='contracts' && dialog.querySelector('[data-compare]'))chooseContract(dialog.querySelector('[data-compare]').dataset.compare,true);
   if(modal==='searchbox') $('#query')?.oninput?.();
@@ -166,37 +224,64 @@ async function scan() {
   if(!tokens.length) render();
   try {
     const target=modal==='route'?tokenRoute(location.hash):null;
-    const data=await monitor.scan([...(target?[target]:[]),...levels.watchlist(),...watches],[...log,...setupLog],byId(detailID),following,enrichmentDone,tokens);
+    const data=await monitor.scan([...(target?[target]:[]),...levels.watchlist(),...watches],[...log,...setupLog],currentMarket(),following,enrichmentDone,tokens,()=>tokens);
     tokens=data.tokens;
     lastScan=data.fetchedAt;
-    meta={sources:data.sources,warnings:data.warnings};
+    meta={sources:data.sources,warnings:data.warnings,duration:Date.now()-lastStart};
     failure='';
     record();
   }catch(err){
     failure='Couldn’t refresh live quotes. '+(lastScan?'Last scan '+dateTime(lastScan)+'. ':'')+'Retrying automatically.';
     console.warn('Market refresh failed',err);
+    if(page==='wallets')refreshWallets();
   }finally{
     loading=false;
     nextScan=lastStart+60_000;
-    nextFast=Math.max(Date.now()+2000,lastStart+10_000);
+    if(!nextFast){
+      nextFast=Date.now()+10_000;
+      nextChart=Date.now()+5_000;
+    }
     redraw();
     if(modal==='route' && dialog.open)openLinkedMarket(tokenRoute(location.hash));
   }
 }
+function currentMarket(){
+  return byId(detailID)??parseTokenId(detailID);
+}
+function focusedQuote(){
+  if(detailID)return byId(detailID);
+  if(!dialog.open && (page==='scanner'||page==='watchlist') && $('#leaders .large'))return byId(spotlight.id);
+}
+async function focusScan(){
+  nextChart=Date.now()+5_000;
+  const current=focusedQuote();
+  if(!current)return;
+  fastLoading=true;
+  try{
+    const row=await monitor.focus(current);
+    if(!row || current!==byId(current.id))return;
+    tokens=tokens.map(t=>t.id===row.id?row:t);
+    record([row]);
+    redraw(true);
+  }catch{monitor.focusFailed=true;}
+  finally{fastLoading=false;showStatus();}
+}
 async function fastScan(){
-  const version=lastStart;
   nextFast=Date.now()+10_000;
+  nextChart=Date.now()+5_000;
   fastLoading=true;
   try{
     const before=tokens;
-    const featured=page==='scanner'||page==='watchlist'?[byId(spotlight.id),...$$('#leaders [data-highlight]').map(el=>byId(el.dataset.highlight))].filter(Boolean):[];
-    const result=await monitor.fast(before,[...levels.watchlist(),...watches],byId(detailID),filters,phantomOnly,featured);
-    if(lastStart!==version || loading || before!==tokens || monitor.fastFailed || !monitor.lastFast)return;
+    const featured=page==='scanner'||page==='watchlist'?[byId(spotlight.id),...$$('#leaders [data-highlight]').map(el=>byId(el.dataset.highlight))].filter(Boolean):
+      page==='discover'?$$('.discovery-open').slice(0,4).map(el=>byId(el.dataset.open)):[];
+    const result=await monitor.fast(before,[...levels.watchlist(),...watches],currentMarket(),filters,phantomOnly,featured,t=>inDirectory(t)&&chosen(t));
+    if(before!==tokens || monitor.fastFailed || !monitor.lastFast)return;
     tokens=result;
+    if(focusedQuote()?.observedAt===monitor.lastFast)monitor.focusFailed=false;
     record(tokens.filter(t=>t.observedAt===monitor.lastFast));
     redraw(true);
   }catch{monitor.fastFailed=true;}
-  finally{fastLoading=false;}
+  finally{fastLoading=false;showStatus();}
 }
 function toggleFollow(address){
   if(following.includes(address))following=following.filter(a=>a!==address);
@@ -205,6 +290,7 @@ function toggleFollow(address){
     following.push(address);
   }
   store('following',following);
+  tradePoll.reset();
   render();
   refreshWallets();
 }
@@ -214,10 +300,51 @@ async function refreshWallets(){
   if(!failure)tokens=monitor.rescore(tokens);
   render();
 }
+function goWallet(address,mint=''){
+  if(!solanaAddress(address))return;
+  if(page==='wallets'){
+    if(dialog.open)dialog.close();
+    inspectWallet(address,mint);
+  }else{
+    pendingWallet={address,mint};
+    location.hash='#wallets';
+  }
+}
+async function openTradeToken(id){
+  const market=parseTokenId(id);
+  if(!market)return;
+  const request=++lookupRequest;
+  if(!isFreshQuote(byId(id))){
+    show('trade-quote','Checking market',`<p role="status">Looking up this ${esc(chainName(market.chain))} contract…</p><code>${esc(market.address)}</code>`);
+    const active=()=>request===lookupRequest && dialog.open && modal==='trade-quote';
+    try{
+      const quote=await monitor.lookup(market.chain,market.address);
+      if(!active())return;
+      if(quote.id!==id || !isFreshQuote(quote))throw Error('Unavailable');
+      const existing=byId(id);
+      if(!isFreshQuote(existing)||(existing.priceAt??existing.observedAt)<(quote.priceAt??quote.observedAt)){
+        tokens=[quote,...tokens.filter(t=>t.id!==id)];
+        expiresAt=Math.min(expiresAt,(quote.priceAt??quote.observedAt)+120_000);
+        levels.observe([quote]);
+      }
+    }catch{
+      if(!active())return;
+      if(!isFreshQuote(byId(id)))return show('trade-quote','Quote unavailable',`<p>No fresh quote for this contract.</p>
+        <code>${esc(market.address)}</code><div class="actions"><button class="btn" data-trade-token="${esc(id)}">Retry</button>
+        <a class="btn" href="https://dexscreener.com/${market.chain}/${market.address}" target="_blank" rel="noreferrer">DEX Screener ${icon('outward',14)}</a></div>`);
+    }
+  }
+  details(id);
+}
 function walletPage(){
   renderWallets({report:monitor.wallets,failed:monitor.walletFailed,loading:monitor.walletBusy,following,toggle:toggleFollow,tokens,
-    openToken:id=>details(id),toast,refresh:refreshWallets,lookup:fetchWallet});
+    openToken:openTradeToken,toast,refresh:refreshWallets,lookup:fetchWallet});
   renderPhantom($('#phantom-panel'),{following,follow:toggleFollow,inspect:inspectWallet,isDesktop});
+  if(pendingWallet){
+    const {address,mint}=pendingWallet;
+    pendingWallet='';
+    inspectWallet(address,mint);
+  }
 }
 function navigate() {
   spotlight.reset();
@@ -232,6 +359,10 @@ function navigate() {
   if(dialog.open && !target)dialog.close();
   limit=30; sort='priority'; desc=true; group='all';showStatus();
   render();
+  if(location.hash==='#notifications'){
+    window.history.replaceState(null,'','#scanner');
+    alertDialog(alerts.mode,'inbox');
+  }
   if(target){
     show('route','Opening token','<p role="status">Checking the exact '+esc(chainName(target.chain))+' contract…</p>');
     if(lastStart && !loading)openLinkedMarket(target);
@@ -246,7 +377,10 @@ async function openLinkedMarket(target){
     try{
       const row=await monitor.lookup(chain,address);
       if(!active() || row.id!==id)return;
-      tokens=[row,...tokens.filter(t=>t.id!==id)];
+      if(!isFreshQuote(byId(id)) || (byId(id).priceAt??byId(id).observedAt)<(row.priceAt??row.observedAt)){
+        tokens=[row,...tokens.filter(t=>t.id!==id)];
+        levels.observe([row]);
+      }
       expiresAt=Math.min(expiresAt,(row.priceAt??row.observedAt)+120_000);
     }catch{
       if(active())show('route','Quote unavailable',`<p>No fresh quote for this ${esc(chainName(chain))} contract.</p>
@@ -454,7 +588,20 @@ function renderPage(rapid) {
   const matching=page==='scanner'?visible.filter(t=>matches(t,filters)):[];
   $('#early-count').textContent=visible.filter(t=>t.setup?.stage==='Early'&&matchesSetupFilters(t,setupFilters)).length||'';
   const scope=$('#market-scope');
-  scope.hidden=page!=='scanner' && page!=='setups';
+  scope.hidden=!['scanner','discover','setups'].includes(page);
+  const count=visible.filter(t=>t.discovery?.eligible).length;
+  $('#discovery-count').textContent=count||'';
+  const strip=$('#discovery-strip');
+  const catalog=monitor.report?.phantom;
+  const unavailable=phantomOnly && (!catalog?.ids?.length || now-catalog.at>45*60_000);
+  strip.hidden=page!=='scanner'||!visible.length||unavailable;
+  if(!strip.hidden){
+    const sustained=visible.filter(t=>t.discovery?.stage==='Sustained').length;
+    const trending=discoveryList(visible,monitor.report,now).trends.length;
+    strip.innerHTML=`<a href="#discover">${icon('compass',16)}<b>Discover</b>
+      ${count?`<span>${sustained} sustained</span><span>${count-sustained} building</span>`:'<span>Watching for demand</span>'}
+      <small>${trending} on public lists</small>${icon('arrow',15)}</a>`;
+  }
   recentMarkets();
   const market=$('#benchmarks');
   const quotes=currentBenchmarks(monitor.report,now);
@@ -462,8 +609,6 @@ function renderPage(rapid) {
   market.innerHTML=quotes.map(q=>`<button data-do="feed" title="Kraken · 5m close ${dateTime(q.time)} · 24h change">
     <i class="coin coin-${q.symbol}">${q.symbol==='BTC'?'₿':q.symbol==='ETH'?'♦':'≋'}</i>
     <b>${q.symbol}</b><span>${price(q.price)}</span>${percent(q.h24)}</button>`).join('')+(quotes.length?'<small>24h</small>':'');
-  const catalog=monitor.report?.phantom;
-  const unavailable=phantomOnly && (!catalog?.ids?.length || now-catalog.at>45*60_000);
   if(!scope.hidden){
     for(const b of $$('#market-scope [data-scope]'))b.setAttribute('aria-pressed',String((b.dataset.scope==='phantom')===phantomOnly));
     const coverage=$('#coverage');
@@ -491,6 +636,13 @@ function renderPage(rapid) {
     $('#controls').replaceChildren();
     results.innerHTML=empty('clock','Waiting for the Phantom directory','Capflare will retry automatically. Choose All markets to include contracts outside Phantom Explore.',
       '<button class="btn" data-scope="all">View all markets</button>');
+    return;
+  }
+  if(page==='discover'){
+    const list=discoveryList(visible,monitor.report,now);
+    const view=discoverPage({list,tab:discoverTab,report:monitor.report,limit,star,more,empty,now});
+    $('#controls').innerHTML=view.controls;
+    results.innerHTML=view.results;
     return;
   }
   if(page==='setups'){
@@ -610,7 +762,7 @@ function chooseContract(id,maintain=false){
   if(restore)restore();
 }
 function openResult(id){
-  if(!dialog.open && (page==='scanner'||page==='setups') && namePeers.has(id) &&
+  if(!dialog.open && ['scanner','discover','setups'].includes(page) && namePeers.has(id) &&
     !(phantomOnly && choices.get(nameKey(byId(id)))===id))chooseContract(id);
   else details(id);
 }
@@ -618,7 +770,10 @@ function details(id,maintain=false,initialHours=null) {
   const scroll=maintain?dialog.scrollTop:0;
   const restore=maintain && rememberFocus(dialog);
   const t=byId(id);
+  const tapeScroll=maintain?$('#dialog .tt-scroll')?.scrollTop:0;
   if(id!==detailID){
+    tape={side:'all',expanded:false};
+    monitor.focusFailed=false;
     detailHours=initialHours??(id===spotlight.id?spotlight.hours:1);
     detailMetric='price';detailScore=t?.stage==='Breakout'?'momentum':'early';
     if(t && tokenRoute(location.hash) && tokenRoute(location.hash).id!==id)
@@ -637,6 +792,7 @@ function details(id,maintain=false,initialHours=null) {
     if(recents.length>5)recents.pop();
     recentMarkets();
   }
+  const discoveryExpanded=maintain && $('#dialog .discovery-explain')?.open;
   const expanded=maintain && $('#dialog .setup-explain')?.open;
   const style=maintain && id===detailID && $('#dialog .large')?.dataset.style==='candles'?'candles':'line';
   const previous=$('#dialog .large');
@@ -672,7 +828,7 @@ function details(id,maintain=false,initialHours=null) {
   show('details',esc(t.symbol),`
     <div class="workspace-grid">
     <div class="instrument">
-    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · ${esc(t.source)} ${stageTag(t)}</div>
+    <div class="sub">${esc(chainName(t.chain))} · ${esc(t.dex)} · ${esc(t.source)} <span data-age="${t.priceAt??t.observedAt}">${ageLabel(Date.now()-(t.priceAt??t.observedAt))}</span> ${stageTag(t)}</div>
     <div class="contract-line"><span>${t.chain==='solana'?'Mint':'Contract'}</span><code dir="ltr">${esc(t.address)}</code>${copy(t)}</div>
     ${alternatives(t,true)}
     <div class="priceline"><strong>${metric}</strong><div class="periods">
@@ -693,7 +849,9 @@ function details(id,maintain=false,initialHours=null) {
     </aside>
     </div>
     <div class="analysis-body">
-    <p class="chart-note">${cap?'Market cap changes require an observed starting cap.':'Changes use observed prices or a provider’s rolling return.'} This chart follows the selected market. Phantom may use a different price feed or time window.</p>
+    <p class="chart-note">Times are local. Plotted change uses the first and last visible prices, or the first open and last completed close for candles. ${cap?'Market cap changes require an observed starting cap.':'Changes use observed prices or a provider’s rolling return.'} This chart follows the selected market. Phantom may use a different price feed or time window.</p>
+    ${conflict?'':discoveryDetail(t,monitor.report)}
+    ${tokenTape(t,monitor.wallets,tape,Date.now())}
     ${conflict?'':setupDetail(t,setupLog.find(e=>e.id===id))}
     <div class="analysis-columns">
     <section>
@@ -711,6 +869,8 @@ function details(id,maintain=false,initialHours=null) {
     <p class="fine">Changes compare recent observations or provider windows. ${w?'Wallet data from pumpdata.fun is sampled. “Winning” refers to a historical wallet classification.':'Detailed wallet activity is unavailable for this token.'}</p>
     ${outlook(t)}
     <div id="comparison"></div></div>`,maintain,t);
+  if(tapeScroll && $('#dialog .tt-scroll'))$('#dialog .tt-scroll').scrollTop=tapeScroll;
+  if(discoveryExpanded && $('#dialog .discovery-explain'))$('#dialog .discovery-explain').open=true;
   if(expandedSources)$('#dialog .quote-more').open=true;
   if(expanded && $('#dialog .setup-explain'))$('#dialog .setup-explain').open=true;
   const chart=dialog.querySelector('.large');
@@ -809,23 +969,73 @@ function filterDialog() {
     filters.positive=data.has('positive');dialog.close();applyFilters();
   };
 }
-function alertDialog() {
-  alerts.unread=0;store('alerts',alerts);showStatus();
-  show('alerts','Market alerts',`<button class="btn full" data-levels="all">Manage price alerts ${icon('bell',15)}</button><form id="alerts-form">
-    <label class="check"><input type="checkbox" name="enabled" ${alerts.enabled?'checked':''}>Enable alerts on this device</label>
-    <div class="fieldgrid"><label>Minimum score<input name="threshold" type="number" min="1" max="100" value="${alerts.threshold}" required></label>
-    <label>Track<select name="scope"><option value="all">Scanner filters</option><option value="watch" ${alerts.onlySaved?'selected':''}>Watchlist only</option></select></label></div>
-    <label>Signal type<select name="mode">${[['all','Early signals and breakouts'],['setups','Early setups only'],['early','Accumulating or accelerating'],['break','Breakouts only']].map(([key,label])=>`<option value="${key}" ${alerts.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
-    <label class="check"><input name="danger" type="checkbox" ${alerts.danger?'checked':''}>Warn on danger for any saved token</label>
-    <p>Early setups use their own evidence score. Accumulation uses the early score. Breakouts use momentum. After the first scan, new matches can alert once per stage per hour. Keep this tab visible or use the desktop app.</p>
+function alertDialog(mode=alerts.mode,tab=alerts.unread?'inbox':'settings') {
+  const checked=flag=>flag?' checked':'';
+  const choice=(items,selected)=>items.map(([value,title])=>`<option value="${value}" ${value===selected?'selected':''}>${title}</option>`).join('');
+  const modes=[['break','Breakouts only'],['all','Early signals and breakouts'],['discovery','Discovery · sustained demand'],['setups','Early setups only'],['early','Accumulating or accelerating']];
+  const permission=globalThis.Notification?.permission;
+  const ready=permission==='granted';
+  const delivery=ready?'Permission granted':permission==='default'?'Permission needed':permission==='denied'?'Blocked in system or site settings':'Unavailable in this browser';
+  show('alerts','Notifications',`
+    <div class="nt-tabs"><button type="button" id="nt-settings">Settings</button>
+    <button type="button" id="nt-history">Activity <span id="nt-count">${alerts.events.length}</span></button></div>
+    <form id="alerts-form">
+    <div class="nt-delivery"><div><b>${icon('bell',16)} System notifications</b>
+    <small id="nt-permission" role="status">${delivery}</small></div><button type="button" class="btn" id="nt-test" ${!permission||permission==='denied'?'disabled':''}>Send test</button></div>
+    <label class="check"><input type="checkbox" name="native"${checked(alerts.native && ready)}>Show wallet, watchlist and signal notifications outside Capflare</label>
+    <p class="fine">${isDesktop?'Leave Capflare running. Alerts work when minimized.':'Keep this tab open. Browsers may pause background checks.'} Activity stays on this device. Missed scans can miss alerts.</p>
+    <fieldset id="nt-wallet"><legend>${icon('wallet',16)} Wallet trades</legend>
+    <label class="check"><input type="checkbox" name="trades"${checked(alerts.trades)}>Alert on trades from followed wallets (${following.length})</label>
+    <div class="fieldgrid"><label>Side<select name="tradeSide">${choice([['both','Buys and sells'],['buy','Buys only'],['sell','Sells only']],alerts.tradeSide)}</select></label>
+    <label>Minimum SOL<input name="minSol" type="number" min="0" step="any" value="${esc(alerts.minSol)}" required></label></div>
+    <p>${following.length?'':'Follow a Solana address in Wallets to start. '}Checks pumpdata.fun about every 20s. Only reported Pump.fun and PumpSwap trades are covered.</p>
+    <small id="trade-status"></small></fieldset>
+    <fieldset><legend>${icon('star',16)} Watchlist moves</legend>
+    <label class="check"><input type="checkbox" name="moves"${checked(alerts.moves)}>Alert on a five-minute move (${watches.length} saved)</label>
+    <div class="fieldgrid"><label>Direction<select name="moveSide">${choice([['both','Either direction'],['up','Gains only'],['down','Losses only']],alerts.moveSide)}</select></label>
+    <label>Minimum change (%)<input name="movePct" type="number" min="0.01" step="any" value="${esc(alerts.movePct)}" required></label></div>
+    <p>Requires about five minutes of prices from one pool. Each direction can alert once every 15 minutes per token.</p></fieldset>
+    <fieldset><legend>${icon('trend',16)} Price targets</legend>
+    <label class="check"><input name="priceNative" type="checkbox"${checked(levels.native()&&ready)}>Send system notifications for price targets</label>
+    <button type="button" class="btn full" data-levels="all">Manage one-time targets · ${levels.count()} active ${icon('right',15)}</button>
+    <p>Targets work independently. Save any pending settings before opening the target manager.</p></fieldset>
+    <fieldset><legend>${icon('pulse',16)} Market signals</legend>
+    <label class="check"><input type="checkbox" name="enabled"${checked(alerts.enabled)}>Alert when a signal appears</label>
+    <label>Signal type<select name="mode">${choice(modes,mode)}</select></label>
+    <div class="fieldgrid"><label>Minimum score<input name="threshold" type="number" min="1" max="100" value="${esc(alerts.threshold)}" required></label>
+    <label>Track<select name="scope">${choice([['all','Scanner filters'],['watch','Watchlist only']],alerts.onlySaved?'watch':'all')}</select></label></div>
+    <label class="check"><input name="danger" type="checkbox"${checked(alerts.danger)}>Include danger warnings for all saved tokens</label>
+    <p>After the first scan, new matches can alert once per stage per hour. Breakouts use momentum. Discovery and early setups each use their own score.</p></fieldset>
     ${isDesktop&&window.capflareDiscord?`<fieldset class="discord"><legend>Discord</legend>
-    <label class="check"><input type="checkbox" name="discord" ${alerts.discord?'checked':''}>Forward alerts to a channel</label>
+    <label class="check"><input type="checkbox" name="discord" ${alerts.discord?'checked':''}>Forward market signals to a channel</label>
     <input type="password" name="webhook" placeholder="https://discord.com/api/webhooks/…" aria-label="Discord webhook URL" autocomplete="off">
     <p id="discord-note">Checking saved webhook…</p><button type="button" id="remove-hook" hidden>Forget webhook</button>
-    <p>Enabling forwarding shares matching token details with that channel. The desktop app uses encrypted storage on this device.</p></fieldset>`:'<p>Discord forwarding is available in the desktop app.</p>'}
-    <button class="btn primary full" type="submit">Save alerts</button>
-    </form><h3>Recent alerts</h3>
-    ${alerts.events.slice(0,15).map(e=>`<button class="match" data-open="${esc(e.id)}" ${byId(e.id)?'':'disabled'}><b>${esc(e.symbol)}</b><span>${esc(labelStage(e.stage))} · ${dateTime(e.time)}</span>${scoreBadge(e.score)}</button>`).join('')||'<p>No alerts recorded yet.</p>'}`);
+    <p>Forwarding shares matching token details with that channel. Capflare encrypts the webhook on this device.</p></fieldset>`:''}
+    <div class="nt-save"><button class="btn primary full" type="submit">Save alerts</button></div>
+    </form><div id="nt-events">${inboxHTML(alerts.events)}</div>`);
+  const select=inbox=>{
+    $('#alerts-form').hidden=inbox;
+    $('#nt-events').hidden=!inbox;
+    $('#nt-settings').setAttribute('aria-pressed',String(!inbox));
+    $('#nt-history').setAttribute('aria-pressed',String(inbox));
+    if(inbox){alerts.unread=0;store('alerts',alerts);}
+    showStatus();
+  };
+  $('#nt-settings').onclick=()=>select(false);
+  $('#nt-history').onclick=()=>select(true);
+  select(tab==='inbox');
+  if(tab==='wallet')$('#nt-wallet input')?.focus();
+  const request=async()=>{
+    if(globalThis.Notification?.permission==='default'){
+      try{await Notification.requestPermission();}catch{}
+    }
+    return globalThis.Notification?.permission==='granted';
+  };
+  const notice=$('#nt-permission');
+  $('#nt-test').onclick=async()=>{
+    const ok=await request() && await deliverNotification('Test','Capflare test notification','test',()=>alertDialog());
+    notice.textContent=ok?'Test sent. Check your system notifications.':'System notifications unavailable. Activity still works.';
+  };
   const form=$('#alerts-form'), discord=window.capflareDiscord, note=$('#discord-note'), remove=$('#remove-hook');
   if(discord && note){
     const info=ok=>{
@@ -843,6 +1053,9 @@ function alertDialog() {
   form.onsubmit=async ev=>{
     ev.preventDefault();
     const data = new FormData(ev.target);
+    const wantsSystem=data.has('native')||data.has('priceNative');
+    const granted=wantsSystem && await request();
+    if(!form.isConnected)return;
     if(discord&&note){
       const url=String(data.get('webhook')||'').trim();
       try{
@@ -850,20 +1063,26 @@ function alertDialog() {
         if(data.has('discord')&&!await discord.configured()){note.textContent='Enter a valid Discord webhook first.';return;}
       }catch{note.textContent='Webhook could not be saved.';return;}
     }
-    Object.assign(alerts,{mode:data.get('mode'),danger:data.has('danger'),discord:data.has('discord')});
+    if(!form.isConnected)return;
+    const rules={trades:data.has('trades'),tradeSide:data.get('tradeSide'),minSol:Number(data.get('minSol')),
+      moves:data.has('moves'),moveSide:data.get('moveSide'),movePct:Number(data.get('movePct'))};
+    if(['trades','tradeSide','minSol'].some(k=>alerts[k]!==rules[k]))tradePoll.reset();
+    if(['moves','moveSide','movePct'].some(k=>alerts[k]!==rules[k]))moves=createMoveTracker();
+    Object.assign(alerts,rules,{mode:data.get('mode'),danger:data.has('danger'),discord:data.has('discord'),native:granted&&data.has('native')});
+    levels.setNative(granted&&data.has('priceNative'));
     alerts.enabled=data.has('enabled');
     alerts.threshold=+data.get('threshold');
     alerts.onlySaved=data.get('scope')==='watch';
     store('alerts',alerts);lastScores=null;if(tokens.length) processAlerts();
     dialog.close();
-    if (alerts.enabled && 'Notification' in window && Notification.permission==='default') {
-      try {await Notification.requestPermission();} catch {}
-    }
-    toast(!alerts.enabled?'Alerts disabled':('Notification' in window && Notification.permission==='granted')?'Alerts enabled':'In-app alerts enabled');
+    toast(wantsSystem&&!granted?'System notifications unavailable. In-app alerts saved.':'Notification settings saved');
   };
 }
 function method() {
   show('method','How scoring works',`<p>Capflare ranks recent momentum on a 0–100 scale. A score of 80 does not mean an 80% chance of a gain. The weights are rules of thumb and have no validated prediction rate.</p>
+  <h3>Discovery</h3>
+  <p>Building requires repeated buying at least two minutes apart and accelerating volume. Sustained adds a separate five-minute buying window, participation checks and growth in traders, holders or liquidity. Both require a consistent pool and source. Watching means the evidence is incomplete.</p>
+  <p>Buying, volume, participation and repeated demand each earn up to 20 points, pool depth 14 and public trading trends 6. Risk and paid promotions reduce the score. Watching is capped at 39 and Building at 59. Trend rankings alone cannot qualify a token. CoinGecko search activity appears separately.</p>
   <h3>Early score</h3>
   <p>Volume pickup earns 25 points, buy demand 20, broader participation 15, liquidity and holder growth 15, organic and tracked wallet activity 15, and early timing 10. It can flag buying pressure while the price is flat or down slightly.</p>
   <h3>Early setups</h3><p>The Setups page independently screens $10K–$1M caps with at least $5K liquidity, two-sided trades, limited prior gains and risk below 45. Building candidates have some evidence of demand. Early requires at least 60 points, volume pace of at least 1.25×, consistent buying and growth in liquidity, traders or holders.</p>
@@ -883,6 +1102,7 @@ function feedInfo() {
   const conflicts=fresh.filter(t=>(!phantomOnly||inDirectory(t,now)) && comparison(t,now)?.conflict);
   show('feed','Market data',`<div class="split"><b>${visible.length} fresh quotes · ${phantomOnly?'Phantom Explore':'All markets'}</b><span>${lastScan?dateTime(lastScan):'Waiting for data'}</span></div>
     <p>${esc(failure || (loading?'Scanning for live markets…':'Live quotes refresh about once a minute. Providers may cache data.'))}</p>
+    ${feedHealth(meta,monitor,now,failure)}
     <h3>Phantom Explore · United States</h3>
     <p>${monitor.report?.phantom?'Directory checked '+dateTime(monitor.report.phantom.at)+'. ':''}Capflare matches the network and contract in a sample of public listings. Search covers all sizes and shows separate contracts in directory order. Prices come from independent USD feeds.</p>
     <p>The US filter excludes known Solana xStocks and Ondo equities${phantomOnly?' ('+restricted+' hidden this scan)':''}. A public listing cannot confirm what your wallet shows, token verification or swap availability. <a target="_blank" rel="noreferrer" href="https://help.phantom.com/articles/feature-availability-by-region-36291719105299">Phantom’s regional rules ↗</a></p>
@@ -892,7 +1112,7 @@ function feedInfo() {
       const ref=comparison(t,now);
       return `<button class="match" data-open="${esc(t.id)}">${identity(t,true)}<span class="match-quote">${price(t.price)}<small>${pct(ref.gap)} vs. ${esc(ref.source)}</small></span></button>`;
     }).join(''):''}
-    <p>The 10s scan checks up to 24 priority tokens, prioritizing the open token, highlights, price alerts, saved tokens and emerging setups. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
+    <p>The active DEX Screener chart gets an extra quote check between priority scans, about every five seconds. The 10s scan checks up to 24 priority tokens, prioritizing the open token, highlights, price alerts, saved tokens and emerging setups. ${monitor.fastCount} quotes returned on the last check. A cached quote can be unchanged.</p>
     <h3>Cloud collector</h3><p>${monitor.report?'Last scan '+dateTime(monitor.report.asOf)+' · '+fmt(monitor.report.observations,0)+' observations.':'Waiting for the collector.'} ${monitor.cloudError?'Latest request failed.':''}</p>
     ${currentBenchmarks(monitor.report,now).length?'<h3>Kraken · 5m closes</h3>'+currentBenchmarks(monitor.report,now).map(q=>
       `<p>${esc(q.symbol)} ${price(q.price)} · 1h ${percent(q.h1)} · 24h ${percent(q.h24)} · ${dateTime(q.time)}</p>`).join(''):''}
@@ -907,7 +1127,10 @@ const actions = {
   search:searchDialog,
   retryToken:()=>openLinkedMarket(tokenRoute(location.hash)),
   fold:()=>{spotlight.toggle();render();},
-  setupAlerts:()=>{alertDialog();$('#alerts-form select[name="mode"]').value='setups';},
+  discoveryAlerts:()=>alertDialog('discovery'),
+  setupAlerts:()=>alertDialog('setups'),
+  walletAlerts:()=>alertDialog(alerts.mode,'wallet'),
+  expandTape:()=>{tape.expanded=!tape.expanded;details(detailID,true);},
   setupHistory:()=>{logPage='setups';location.hash='#signals';},
   resetSetups:()=>{Object.assign(setupFilters,{tab:'candidates',order:'evidence',small:false,solana:false,tight:false,pace:false});limit=30;render();},
   export:exportLog,close:()=>dialog.close(), method, feed:feedInfo, filter:filterDialog,
@@ -944,10 +1167,14 @@ document.addEventListener('click',async ev=>{
   else if(d.exact){focusMarket(byId(d.exact),24);details(d.exact,false,24);}
   else if(d.prefer)preferContract(d.prefer);
   else if(d.choose)chooseContract(d.choose);
+  else if(d.tradeSide){tape.side=d.tradeSide;tape.expanded=false;details(detailID,true);}
+  else if(d.inspectWallet)goWallet(d.inspectWallet,d.mint||parseTokenId(detailID)?.address);
+  else if(d.tradeToken)openTradeToken(d.tradeToken);
   else if(d.open) openResult(d.open);
   else if(d.do && Object.hasOwn(actions,d.do)) actions[d.do]();
   else if(d.hours) {detailHours=+d.hours;details(detailID,true);}
   else if(d.metric){detailMetric=d.metric;details(detailID,true);}
+  else if(d.discover){discoverTab=d.discover;limit=30;render();}
   else if(d.setupTab){setupFilters.tab=d.setupTab;limit=30;render();}
   else if(d.setupFlag){setupFilters[d.setupFlag]=!setupFilters[d.setupFlag];limit=30;render();}
   else if(d.breakdown){detailScore=d.breakdown;details(detailID,true);}
@@ -982,19 +1209,53 @@ document.addEventListener('keydown',e=>{
 $('#status').onclick=feedInfo;
 $('#refresh').onclick=scan;
 $('#method').onclick=method;
-$('#alerts').onclick=alertDialog;
+$('#alerts').onclick=()=>alertDialog();
 $('#search').onclick=searchDialog;
 $('.skip').onclick=e=>{e.preventDefault();$('#page-title').focus();};
 window.addEventListener('hashchange',navigate);
+if(!isDesktop)navigator.serviceWorker?.addEventListener('message',event=>{
+  if(event.data?.type==='capflare:activity' && event.source?.scriptURL===new URL('./notification-worker.js',import.meta.url).href)
+    alertDialog(alerts.mode,'inbox');
+});
+window.addEventListener('storage',ev=>{
+  if(ev.key==='capflare.alerts'){
+    const update=get('alerts',{});
+    if(['trades','minSol','tradeSide'].some(k=>update[k]!==alerts[k]))tradePoll.reset();
+    if(['moves','movePct','moveSide'].some(k=>update[k]!==alerts[k]))moves=createMoveTracker();
+    if(['enabled','threshold','onlySaved','mode','danger'].some(k=>update[k]!==alerts[k]))lastScores=null;
+    Object.assign(alerts,update);
+    if(modal==='alerts' && $('#nt-events')){
+      $('#nt-events').innerHTML=inboxHTML(alerts.events);
+      $('#nt-count').textContent=alerts.events.length;
+    }
+    showStatus();
+  }else if(ev.key==='capflare.following'){
+    following=get('following',[]);
+    tradePoll.reset();
+    if(page==='wallets')render();
+  }else if(ev.key==='capflare.watches'){
+    watches=get('watches',[]);
+    render();
+  }
+});
 function tick() {
   showStatus();
-  if(document.hidden&&!isDesktop)return;
+  if(document.hidden && !isDesktop && !alerts.enabled && !alerts.trades && !alerts.moves && !levels.count())return;
   if(Date.now()>expiresAt)redraw();
-  if(loading)return;
-  if(Date.now()>=nextScan)scan();
-  else if(!failure && !fastLoading && tokens.length && Date.now()>=nextFast && nextScan-Date.now()>2500)fastScan();
+  if(navigator.onLine===false)return;
+  tradePoll.poll(alerts,following,tokens);
+  if(!loading && Date.now()>=nextScan)scan();
+  // Slow discovery or an outage on another provider must not block a chart.
+  if(fastLoading||!tokens.length||loading && Date.now()-lastStart<4_000)return;
+  if(Date.now()>=nextFast)fastScan();
+  else if(Date.now()>=nextChart && nextFast-Date.now()>2500)focusScan();
 }
 navigate();
 scan();
 setInterval(tick,1000);
 document.addEventListener('visibilitychange',tick);
+window.addEventListener('offline',showStatus);
+window.addEventListener('online',()=>{
+  nextScan=Math.max(lastStart+10_000,Date.now());
+  tick();
+});

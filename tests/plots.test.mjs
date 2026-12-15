@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildSeries, candleSeries, inspectSeries, observe, periodChange, plot, recentQuotes } from '../web/plots.js'
+import { buildSeries, candleSeries, displaySeries, inspectSeries, observe, periodChange, plot, recentQuotes } from '../web/plots.js'
 
 const minute = 60_000, now = Date.UTC(2026, 10, 2)
 const token = {
@@ -82,12 +82,46 @@ test('fast samples remain inspectable, skip repeated provider timestamps and res
   assert.equal(recentQuotes(sample(80, { source: next.source })).length, 0)
 })
 
+test('older chart ticks release discovery tuples after the eight-minute quote window', () => {
+  const market = { ...token, id: 'base:0x123456789abc' }
+  for(let age=12;age>=0;age--) {
+    const time=now-age*minute
+    observe([{ ...market, priceAt: time, observedAt: time + minute }], time + minute)
+  }
+  const recent=recentQuotes({ ...market, observedAt: now + minute, priceAt: now })
+  assert.equal(recent.length,12)
+  assert.ok(recent.every(p=>p.price===market.price && p.cap===market.marketCap))
+  assert.ok(recent.filter(p=>p.time<now-8*minute).every(p=>p.discoverySample===null))
+  assert.ok(recent.filter(p=>p.time>=now-8*minute).every(p=>Array.isArray(p.discoverySample)))
+})
+
 test('candle buckets must be unique, valid and closed as of the provider quote', () => {
   const bar = { open: 1, high: 2, low: 0.8 }
   const input = [point(4, 1.2, bar), point(4, 1.3, bar), point(3, 1.5, { ...bar, volume: 0 }),
     point(2, 1, { ...bar, pairAddress: 'wrong' }), point(0.25, 1.5, bar)]
   const bars = candleSeries({ ...token, priceAt: now - 30_000 }, 1, input)
   assert.deepEqual(bars.points.map(b => b.value), [1.3])
+})
+
+test('a live quote follows the last pool close without replacing it or splicing old polling ticks into history', () => {
+  const fresh = { ...token, observedAt: now + 25_000, price: 7 }
+  const candles = Object.assign([point(2, 1), point(1, 2), point(0, 3)], {
+    source: 'GeckoTerminal', pairAddress: token.pairAddress, intervalMs: minute,
+  })
+  const ticks = [point(1.5, 99), point(0.5, 88), point(-0.25, 4)]
+  const data = displaySeries(fresh, 1, 'price', ticks, candles, [], fresh.observedAt)
+  assert.deepEqual(data.points.map(p => p.value), [1, 2, 3, 4, 7])
+  assert.equal(data.points.at(-1).time, fresh.observedAt)
+  assert.equal(data.segments.length, 1)
+  assert.deepEqual(ticks.map(p => p.price), [99, 88, 4])
+})
+
+test('an estimated row or a misaligned OHLC bucket cannot become a pool candle', () => {
+  const bars = Object.assign([point(1.5, 1), point(1, 4, { estimated: true }), point(0, 1)].map(p => ({
+    ...p, open: 1, high: 4, low: 1,
+  })), { source: 'GeckoTerminal', pairAddress: token.pairAddress, intervalMs: minute })
+  assert.deepEqual(candleSeries(token, 1, bars).points.map(p => p.time), [now])
+  assert.deepEqual(displaySeries(token, 1, 'price', [], bars, [], now).points.map(p => p.value), [token.price])
 })
 
 // Minimal DOM surface used by plot(). Each render replaces the focused SVG,

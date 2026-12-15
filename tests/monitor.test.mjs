@@ -295,3 +295,61 @@ test('full scans preserve newer priority prices and only retain missing watched 
   assert.equal(tokens.find(t=>t.id===other.id).price,2);
   assert.ok(!tokens.some(t=>t.id===expired.id));
 });
+
+test('the active chart refreshes only a newer price for its exact DEX pool, keeping the prior cross-check clock',async ctx=>{
+  const t=market(710,start-15000);
+  ctx.mock.method(Date,'now',()=>start);
+  const feed=monitor();
+  const reference={source:'Jupiter',at:start-16000,price:1.13};
+  const prior={...t,reference};
+  let at=start-20000,pair=pool;
+  const calls=[];
+  ctx.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url);
+    const r=dexResponse([t.address],at,1.16);
+    const body=await r.json();
+    body[0].pairAddress=pair;
+    return Response.json(body,{headers:r.headers});
+  });
+  assert.equal(await feed.focus(prior),null);
+  at=start;
+  pair='0x'+'a'.repeat(40);
+  assert.equal(await feed.focus(prior),null);
+  pair=pool;
+  const row=await feed.focus(prior);
+  assert.equal(row.price,1.16);
+  assert.equal(row.priceAt,start);
+  assert.deepEqual(row.reference,reference);
+  assert.equal(await feed.focus(row),null);
+  assert.equal(await feed.focus({...row,source:'Jupiter'}),null);
+  assert.equal(calls.length,4);
+  assert.ok(calls.every(url=>url.endsWith('/tokens/v1/base/'+t.address)));
+});
+
+test('a priority result arriving during a slower scan cannot be rolled back by the scan',async ctx=>{
+  const t=market(711,start-30000);
+  ctx.mock.method(Date,'now',()=>start);
+  const feed=monitor();
+  const late=Promise.withResolvers();
+  const sent=Promise.withResolvers();
+  let pending=true;
+  ctx.mock.method(globalThis,'fetch',async url=>{
+    if(url.includes('/tokens/v1/')){
+      if(pending){pending=false;sent.resolve();return late.promise;}
+      return dexResponse([t.address],start,1.3);
+    }
+    if(url.endsWith('/capflare-scan'))return Response.json({asOf:start,version:2,signals:[]});
+    if(url.includes('pumpdata.fun'))return Response.json({events:[],trades:[],hot:[],new:[],graduations:[]});
+    if(url.includes('/networks/'))return Response.json({included:[],data:[]});
+    return Response.json([]);
+  });
+  let rows=[t];
+  const full=feed.scan([t],[],t,[],()=>{},rows,()=>rows);
+  await sent.promise;
+  rows=[await feed.focus(t)];
+  assert.equal(rows[0].price,1.3);
+  late.resolve(dexResponse([t.address],start-10000,1.2));
+  const result=await full;
+  assert.equal(result.tokens[0].price,1.3);
+  assert.equal(result.tokens[0].priceAt,start);
+});

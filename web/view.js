@@ -42,7 +42,7 @@ export function refreshView(root,update) {
   const next=root.querySelector('.tabs');
   if(next && next!==tabs){
     const tab=next.querySelector('[aria-pressed=true]');
-    const key=['group','log','setupTab'].find(k=>tab?.dataset[k]!==undefined);
+    const key=['group','log','setupTab','discover'].find(k=>tab?.dataset[k]!==undefined);
     if(key && selected?.dataset[key]!==undefined)next.scrollLeft=left;
     if(!key || tab.dataset[key]!==selected?.dataset[key])revealTab(tab);
   }

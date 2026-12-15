@@ -1,4 +1,5 @@
 import {renderChart} from './chart.js';
+import {discoverySample} from './discovery.js';
 import {fetchHistory} from './history.js';
 import {historicalSol} from './benchmarks.js';
 import {archive} from './cloud.js';
@@ -23,6 +24,7 @@ const positive=v=>Number.isFinite(v)&&v>0;
 const sameAsset=(t,p)=>(!p.id || p.id===t.id) && (!p.address || p.address===t.address) &&
   (!p.chain || p.chain===t.chain) && (p.pairAddress===undefined || p.pairAddress===t.pairAddress);
 const sameFeed=(t,p,metric)=>sameAsset(t,p) && (!provider(p,metric)||provider(p,metric)===provider(t,metric));
+const aligned=(p,bars)=>Number.isSafeInteger(p.time) && (!bars.intervalMs || p.time%bars.intervalMs===0);
 
 export function observe(tokens, now) {
   for(const t of tokens){
@@ -38,7 +40,7 @@ export function observe(tokens, now) {
       samples.set(t.id,history);
     }
     const {past,ticks}=history;
-    history.last={time,price:t.price,cap:t.marketCap,pairAddress:t.pairAddress,liquidity:t.liquidity,
+    history.last={time,price:t.price,cap:t.marketCap,pairAddress:t.pairAddress,liquidity:t.liquidity,discoverySample:discoverySample(t),
       volume:{m5:t.volume?.m5},source:t.source,priceSource:t.priceSource,capSource:t.capSource,id:t.id};
     ticks.push(history.last);
     // Keep all observed quotes for the five-minute view. Compact older
@@ -47,6 +49,11 @@ export function observe(tokens, now) {
       const tick=ticks.shift();
       if(Math.floor(past.at(-1)?.time/minute)===Math.floor(tick.time/minute)) past.pop();
       past.push(tick);
+    }
+    // Discovery compares only the preceding eight minutes of the quote
+    // clock. Retain chart data for a day without retaining every audit.
+    for(let i=past.length-1;i>=0 && past[i].discoverySample;i--){
+      if(past[i].time<time-8*minute)past[i].discoverySample=null;
     }
     while(past[0]?.time<now-DAY) past.shift();
   }
@@ -81,7 +88,7 @@ async function cached(key,task,ttl){
     else {
       // Retry briefly, without re-dating old candles or exchange rates.
       const previous=cache.get(key);
-      cache.set(key,{time:previous?.time??now,values:previous?.values??[],retryAt:now+30_000});
+      cache.set(key,{time:previous?.time??now,values:previous?.values??[],retryAt:now+30_000,failed:true});
     }
   }));
   return pending.get(key);
@@ -141,7 +148,7 @@ export function periodChange(t,hours,metric,local,remote=[],now=t.observedAt,clo
   for(const p of cloud) if(p.source && p.pairAddress && sameFeed(t,p,metric)) consider(p,p.source);
   if(!cap && !remote.estimated && t.pairAddress && sameAsset(t,remote) &&
      provider(t,'price')===t.source) {
-    for(const p of remote) if(sameAsset(t,p)) consider(p,remote.source||'Market candles');
+    for(const p of remote) if(sameAsset(t,p)&&aligned(p,remote)&&!p.idle) consider(p,remote.source||'Market candles');
   }
   if(best) return best;
   const change=t.change?.[changeKey(hours)];
@@ -174,8 +181,8 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   const byTime=new Map();
   const add=(p,source,stream,interval)=>{
     const value=cap?p.cap:p.price;
-    if(!positive(value)||!Number.isFinite(p.time)||p.time<start||p.time>end||!sameAsset(t,p)||
-       p.estimate || p.time<t.createdAt) return;
+    if(!positive(value)||!Number.isSafeInteger(p.time)||p.time<start||p.time>end||!sameAsset(t,p)||
+       p.estimate || p.estimated || p.time<t.createdAt) return;
     byTime.set(p.time,{time:p.time,value,source,stream,interval,
       verified:!!t.pairAddress && (stream==='quote' || p.pairAddress===t.pairAddress ||
         stream!=='archive' && remote.pairAddress===t.pairAddress),
@@ -185,12 +192,12 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   const source=provider(t,metric)||'Local quotes';
   for(const p of local) if(p.time<quoteTime(t)&&sameFeed(t,p,metric)) add(p,source,'quote',p.source?minute:null);
   if(fresh) add({time:end,price:t.price,cap:t.marketCap},source,'quote',minute);
-  // Prefer one continuous sequence of real USD closes in the selected pool.
-  // Local observations have priority over a close in their own bucket.
+  // A quote at 12:01:45 cannot stand in for the 12:01:00 candle close.
+  // Keep both timestamps. For an exact tie the visible quote wins.
   const bucket=time=>Math.floor(time/interval);
   const covered=new Set([...byTime.keys()].filter(time=>!young||time%interval===0).map(bucket));
   if(!cap && sameAsset(t,remote) && !remote.estimated) {
-    for(const p of remote) if(!covered.has(bucket(p.time))) {
+    for(const p of remote) if(!byTime.has(p.time)&&aligned(p,remote)&&!p.idle) {
       add(p,remote.source||'Market candles','bars',interval);
       if(byTime.has(p.time))covered.add(bucket(p.time));
     }
@@ -198,7 +205,7 @@ export function buildSeries(t,hours,metric,local,remote,cloud,detail=true,fit=fa
   // A confirmed no-trade minute must not oscillate between a sampled pool
   // quote and the last trade. Keep that bar's own closing price until a trade.
   const quiet=detail && !cap && !!remote.pairAddress && sameAsset(t,remote) && !remote.estimated && remote.idle;
-  if(quiet)for(const p of quiet)if(!covered.has(bucket(p.time))){
+  if(quiet)for(const p of quiet)if(!byTime.has(p.time)&&aligned(p,remote)){
     add(p,remote.source,'idle',interval);
     if(byTime.has(p.time))covered.add(bucket(p.time));
   }
@@ -254,7 +261,8 @@ export function candleSeries(t,hours,remote,now=t.observedAt) {
   const interval=remote.intervalMs || (hours>6?5*minute:minute);
   const bars=new Map();
   if(sameAsset(t,remote)) for(const p of remote){
-    if(!sameAsset(t,p) || !Number.isFinite(p.time) || p.time<=start || p.time>end || p.time<t.createdAt ||
+    if(!sameAsset(t,p) || !aligned(p,remote) || p.time<=start || p.time>end || p.time<t.createdAt ||
+       p.idle || p.estimate || p.estimated ||
        ![p.open,p.low,p.high,p.price].every(positive) || p.high<Math.max(p.open,p.price) ||
        p.low>Math.min(p.open,p.price) || (p.volume!=null&&!positive(p.volume))) continue;
     bars.set(p.time,{...p,value:p.price,source:remote.source||'Market candles'});
@@ -309,10 +317,21 @@ function readout(t,h,metric,local,remote,now,cloud){
 // history, show it independently and keep the spot quote in the header.
 export function displaySeries(t,hours,metric,local,remote,cloud,now) {
   const known=cloud.filter(p=>p.source&&p.pairAddress);
+  // Keep live ticks after the latest close and during gaps. For completed
+  // intervals use one verified source for line, candle, volume and hover.
+  // In particular, avoid weaving stale polling snapshots between swaps.
+  if(metric==='price' && t.pairAddress && remote.pairAddress===t.pairAddress &&
+     sameAsset(t,remote) && remote.source==='GeckoTerminal' && !remote.estimated && positive(remote.intervalMs)){
+    const end=reliableQuote(t,now)?quoteTime(t):now;
+    const closed=new Set([...remote,...(remote.idle||[])].filter(p=>sameAsset(t,p) && aligned(p,remote) &&
+      positive(p.price) && p.time<=end && p.time>=end-hours*HOUR && !p.estimated && !p.estimate).map(p=>p.time));
+    const keep=p=>!closed.has(Math.ceil(p.time/remote.intervalMs)*remote.intervalMs);
+    local=local.filter(keep);
+  }
   const direct=buildSeries(t,hours,metric,local,remote.estimated?[]:remote,known,true,false,now);
   if(metric==='cap'||youngDay(t,hours,metric)||!remote.estimated||!sameAsset(t,remote))return direct;
   const points=remote.filter(p=>p.time>=direct.start&&p.time<=direct.end&&p.time>= (t.createdAt||0)&&
-    sameAsset(t,p)&&positive(p.price)&&Number.isSafeInteger(p.time))
+    sameAsset(t,p)&&positive(p.price)&&aligned(p,remote))
     .map(p=>({time:p.time,value:p.price,source:remote.source,converted:true,interval:remote.intervalMs}));
   if(points.length<2 || direct.end-points.at(-1).time>Math.max(2*remote.intervalMs,120_000))return direct;
   const length=points.at(-1).time-points[0].time;
@@ -333,7 +352,7 @@ export function displaySeries(t,hours,metric,local,remote,cloud,now) {
     partial:segments.length>1||first-direct.start>Math.max(1.75*remote.intervalMs,hours*HOUR*.1)};
 }
 
-function draw(el,t,hours,metric,local,remote,cloud,loading){
+function draw(el,t,hours,metric,local,remote,cloud,loading,cachedHistory){
   const now=Date.now(),cap=metric==='cap';
   const series=displaySeries(t,hours,metric,local,remote,cloud,now);
   if(!el.classList.contains('large')){
@@ -344,17 +363,18 @@ function draw(el,t,hours,metric,local,remote,cloud,loading){
       el.classList.remove('summary');
       const {points,min,max,start,end}=series;
       el.dataset.trend=points.at(-1).value>=points[0].value?'rise':'fall';
-      el.innerHTML='<svg viewBox="0 0 140 44" preserveAspectRatio="none" role="img" aria-label="Price trend"><path class="trace" stroke-width="1.8" stroke="currentColor" fill="none" d="M'+
-        points.map(p=>((p.time-start)/(end-start)*140).toFixed(2)+' '+(3+38*(max-p.value)/(max-min)).toFixed(2)).join(' L')+'"/></svg>';
+      el.innerHTML='<svg viewBox="0 0 140 44" preserveAspectRatio="none" role="img" aria-label="Price trend"><path class="trace" stroke-width="1.8" stroke="currentColor" fill="none" d="'+
+        points.map((p,i)=>(!i||p.breakBefore?'M':'L')+((p.time-start)/(end-start)*140).toFixed(2)+' '+(3+38*(max-p.value)/(max-min)).toFixed(2)).join(' ')+'"/></svg>';
     }
     return;
   }
   const bars=candleSeries(t,hours,cap?[]:remote,now);
   bars.estimated=remote.estimated;
+  bars.tokenWide=remote.estimated&&!remote.pairAddress;
   bars.source=remote.source;
   if(remote.lastTrade&&remote.lastTrade.time<=series.end&&remote.pairAddress===t.pairAddress)bars.lastTrade=remote.lastTrade;
   // A volume histogram must always come from the same series as its chart.
-  if(remote.estimated&&!series.points[0]?.converted && el.dataset.style!=='candles')bars.hideVolume=true;
+  if(remote.estimated&&!series.points[0]?.converted && (el.dataset.style!=='candles'||bars.points.length<2))bars.hideVolume=true;
   for(const button of el.closest('.details')?.querySelectorAll('button[data-hours]')||[]){
     const h=+button.dataset.hours;
     const basis=youngDay(t,h,metric)?(h===hours?series.basis:null):readout(t,h,metric,local,remote,now,cloud);
@@ -369,8 +389,8 @@ function draw(el,t,hours,metric,local,remote,cloud,loading){
     if(change)change.outerHTML=percent(series.basis?.change);
     if(period)period.textContent=series.basis?.sinceFirstClose?'since first close':'24h';
   }
-  const redraw=()=>draw(el,t,hours,metric,local,remote,cloud,loading);
-  renderChart(el,{series,bars,metric,hours,id:++serial,loading,conflict:comparison(t,now)?.conflict,
+  const redraw=()=>draw(el,t,hours,metric,local,remote,cloud,loading,cachedHistory);
+  renderChart(el,{series,bars,metric,hours,id:++serial,loading,cachedHistory,conflict:comparison(t,now)?.conflict,
     tag:series.fresh?'Sampled '+timeLabel(quoteTime(t),false,true):'',redraw});
 }
 
@@ -388,8 +408,11 @@ export async function plot(el,t,hours=6,metric='price'){
   const paint=()=>{
     if(!active())return;
     const cachedBars=valid(key,5*minute);
-    const remote=metric==='price' && (cachedBars || (hours<1 && valid(key.replace(/:seconds$/,':minute'),5*minute))) || [];
-    draw(el,t,hours,metric,local,remote,valid(cloudKey,5*minute)||[],fetchBars||fetchCloud);
+    const barsKey=hours<1 && !cachedBars?.length && !cachedBars?.lastTrade ? key.replace(/:seconds$/,':minute') : key;
+    const remote=metric==='price' && valid(barsKey,5*minute) || [];
+    const cloud=valid(cloudKey,5*minute)||[];
+    const cachedHistory=remote.length ? cache.get(barsKey)?.failed : cloud.length && cache.get(cloudKey)?.failed;
+    draw(el,t,hours,metric,local,remote,cloud,fetchBars||fetchCloud,cachedHistory);
   };
   paint();
   const work=[];
